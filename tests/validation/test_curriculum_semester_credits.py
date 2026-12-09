@@ -157,8 +157,72 @@ class SemesterCreditTests(unittest.TestCase):
         result = check(parsed, semester_weeks={})
         self.assertEqual((result.status, result.checks), ("failed", 8))
         self.assertEqual({f.evidence["semester"] for f in findings(result, CREDIT)}, {5, 6, 7, 8})
-        self.assertEqual(len(findings(result, WEEKS)), 8)
+        self.assertEqual(len(findings(result, WEEKS)), 1)
         self.assertFalse(findings(result, WEEKLY))
+
+
+def rpp(file_name, *disciplines):
+    return {"meta": {"doc_type": "rpp", "file_name": file_name}, "disciplines": list(disciplines)}
+
+
+class MultisemesterPracticeTests(unittest.TestCase):
+    def test_practice_span_downgrades_overload_to_needs_review(self):
+        practice = "Учебная практика (проектно-технологическая)"
+        documents = (plan(row(5, 6, practice, block="Блок.2..прки"), row(5, 27)),
+                     rpp("С2-5_ТОП__Учебная практика (проектно-технологическая).docx",
+                         {"name": practice, "semesters": [2, 3, 4, 5]}))
+        result = check(*documents)
+        self.assertEqual(result.status, "needs_review")
+        f, = findings(result, CREDIT)
+        self.assertEqual(f.status, "needs_review")
+        self.assertIn("Возможная", f.message)
+        self.assertEqual(f.evidence["spread_semesters"], [(2, 5)])
+
+    def test_practice_span_from_file_name_only(self):
+        documents = (plan(row(8, 8, "Производственная практика", block="Блок.2..прки"), row(8, 24)),
+                     rpp("С7-8_Стандарт_001877_Производственная практика.docx", {"name": "Производственная практика"}))
+        result = check(*documents)
+        f, = findings(result, CREDIT)
+        self.assertEqual((f.status, f.evidence["spread_semesters"]), ("needs_review", [(7, 8)]))
+
+    def test_overload_stays_failed_without_span_evidence(self):
+        practice = "Учебная практика (проектно-технологическая)"
+        result = check(plan(row(5, 6, practice, block="Блок.2..прки"), row(5, 27)),
+                       rpp("РПП.docx", {"name": practice, "semesters": [5]}))
+        self.assertEqual(result.status, "failed")
+
+    def test_practice_span_downgrades_imbalance(self):
+        practice = "Учебная практика (проектно-технологическая)"
+        documents = (plan(row(1, 5), row(2, 5), row(5, 6, practice, block="Блок.2..прки"), row(5, 15)),
+                     rpp("С2-5_ТОП__Учебная практика (проектно-технологическая).docx",
+                         {"name": practice, "semesters": [2, 3, 4, 5]}))
+        result = check(*documents)
+        overload = findings(result, CREDIT)
+        imbalance = findings(result, IMBALANCE)
+        self.assertTrue(all(f.status == "needs_review" for f in overload + imbalance))
+
+
+class ChoiceAndWeeksTests(unittest.TestCase):
+    def test_choice_without_profile_requires_review(self):
+        result = check(plan(row(1, 20), row(1, 12, context="Вариативная часть; Блок дисциплин по выбору")))
+        self.assertEqual(result.status, "needs_review")
+        self.assertTrue(findings(result, MISSING))
+        self.assertFalse(findings(result, CREDIT))
+
+    def test_choice_with_profile_still_checked(self):
+        result = check(plan(row(1, 28), row(1, 4, context="Вариативная часть; Блок дисциплин по выбору; Профиль A")))
+        self.assertEqual(result.status, "failed")
+
+    def test_weeks_missing_aggregated_once(self):
+        result = check(plan(row(1, 20), row(2, 20)), semester_weeks={})
+        weeks = findings(result, WEEKS)
+        self.assertEqual(len(weeks), 1)
+        self.assertNotIn("semester", weeks[0].evidence)
+        self.assertEqual(result.status, "needs_review")
+
+    def test_weeks_partial_keeps_per_semester(self):
+        result = check(plan(row(1, 20), row(2, 20)), semester_weeks={1: 20})
+        self.assertEqual([f.evidence.get("semester") for f in findings(result, WEEKS)], [2])
 
 
 if __name__ == "__main__":
