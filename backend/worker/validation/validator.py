@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
@@ -178,6 +179,22 @@ def _validate_rules_config(config: Any) -> dict[str, Any]:
                     f"Для активного правила {rule.get('id', '<без id>')} "
                     "задайте положительное конечное значение inputs.hours_per_credit_unit"
                 )
+        if rule.get("type") == "curriculum_semester_credits" and rule_status in RUNNABLE_RULE_STATUSES:
+            inputs = rule.get("inputs")
+            if not isinstance(inputs, dict):
+                raise ValidationError("R-16: inputs должен быть объектом")
+            for key, lower in (("max_credit_units", 0), ("max_hours_per_week", 0),
+                               ("max_adjacent_ratio", 1)):
+                value = inputs.get(key)
+                if (type(value) not in (int, float) or not math.isfinite(value)
+                        or value <= lower):
+                    raise ValidationError(f"R-16: inputs.{key} должен быть числом > {lower}")
+            weeks = inputs.get("semester_weeks", {})
+            if not isinstance(weeks, dict) or any(
+                type(k) is not int or not 1 <= k <= 8 or type(v) not in (int, float)
+                or not math.isfinite(v) or v <= 0 for k, v in weeks.items()
+            ):
+                raise ValidationError("R-16: semester_weeks должен содержать номера семестров 1–8 и положительное число недель")
         rule_phases = rule.get("phases")
         if (
             not isinstance(rule_phases, list)
@@ -820,6 +837,293 @@ def _semester_workload_totals(rule: Mapping[str, Any], docs: Sequence[Document])
                     f"{doc.label}: сумма {key} по семестрам {sum(values)}, итог {total}.",
                     {"field": key, "calculated": sum(values), "declared": total,
                      "explanation": explanation, "source_refs": refs}))
+    return _result(rule, checks, findings)
+
+
+def _curriculum_context(row: Mapping[str, Any]) -> tuple[str, ...]:
+    ref = row.get("source_ref")
+    section = ref.get("section") if isinstance(ref, Mapping) else None
+    return tuple(part.strip().casefold().replace("ё", "е")
+                 for part in section.split(";") if part.strip()) if isinstance(section, str) else ()
+
+
+def _curriculum_facultative(row: Mapping[str, Any]) -> bool:
+    block = row.get("block")
+    return (isinstance(block, str) and block.strip().casefold().startswith("факультатив")
+            or any(part.startswith("факультатив") for part in _curriculum_context(row)))
+
+
+def _curriculum_load_bounds(rows: Sequence[Mapping[str, Any]], field: str):
+    """Минимум/максимум допустимой нагрузки и строки соответствующих вариантов.
+
+    Не перемножаем все траектории: экстремумы аддитивны по независимым блокам.
+    Для шаблона СПбГУ варианты физкультуры с кодом 900000 — один курс.
+    """
+    if any(not _valid_load(row.get(field)) for row in rows):
+        return None
+    common = []
+    alternatives = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        context = _curriculum_context(row)
+        track = next((i for i, part in enumerate(context) if part.startswith("траектория ")), None)
+        if track is not None:
+            alternatives[("track", context[:track])][context[track]].append(row)
+        elif (str(row.get("registration_number", "")).lstrip("0") == "900000"
+              and re.fullmatch(r"физическая культура и спорт \((?:дополн|оздор|основной|прог эл обуч|спорт)\)",
+                               str(row.get("discipline_name", "")).casefold())):
+            alternatives[("physical_training", context)][row["discipline_name"]].append(row)
+        else:
+            common.append(row)
+    def total(members):
+        return sum(row[field] for row in members)
+    low, high = list(common), list(common)
+    for options in alternatives.values():
+        low.extend(min(options.values(), key=total))
+        high.extend(max(options.values(), key=total))
+    return (total(low), low), (total(high), high)
+
+
+def _curriculum_heaviest(doc, rows, field):
+    top = sorted(rows, key=lambda row: (-row[field], str(row.get("discipline_name", ""))))[:3]
+    return [{"discipline_name": row.get("discipline_name", "Без названия"),
+             "credit_units": row.get("credit_units"), "hours_total": row.get("hours_total"),
+             "source_ref": _source_ref(doc, row)} for row in top]
+
+
+def _curriculum_top_text(top, field):
+    unit = "ЗЕТ" if field == "credit_units" else "ак. ч."
+    return "; ".join(f"{row['discipline_name']} ({row[field]} {unit})" for row in top)
+
+
+def _curriculum_discipline_name(name: Any) -> str:
+    return re.sub(r"\s+", " ", str(name or "").strip().casefold().replace("ё", "е"))
+
+
+def _curriculum_semester_spans(docs: Sequence[Document]) -> dict[str, tuple[int, int]]:
+    """Диапазоны семестров дисциплин из РПД/РПП по нормализованному имени.
+
+    План относит многсеместровую практику целиком к последнему семестру её
+    диапазона («С2-5» — 6 ЗЕТ в строке семестра 5), поэтому сумма одного
+    семестра может быть завышена. Источник диапазона — semesters дисциплины
+    или префикс имени файла документа.
+    """
+    spans: dict[str, tuple[int, int]] = {}
+    for doc in docs:
+        if doc.role not in {"rpd", "rpp"}:
+            continue
+        meta = doc.data.get("meta")
+        file_name = meta.get("file_name", "") if isinstance(meta, Mapping) else ""
+        prefix = re.match(r"\s*С(\d+)(?:-(\d+))?(?!\d)", str(file_name))
+        for discipline in _records(doc, "$.disciplines[*]"):
+            semesters = discipline.get("semesters")
+            span = None
+            if isinstance(semesters, list):
+                numbers = [s for s in semesters if type(s) is int]
+                if numbers:
+                    span = (min(numbers), max(numbers))
+            if span is None and prefix:
+                span = (int(prefix.group(1)), int(prefix.group(2) or prefix.group(1)))
+            if span and span[0] < span[1]:
+                spans[_curriculum_discipline_name(discipline.get("name"))] = span
+    return spans
+
+
+def _curriculum_semester_credits(rule: Mapping[str, Any], docs: Sequence[Document]) -> RuleResult:
+    inputs = rule["inputs"]
+    credit_limit = inputs["max_credit_units"]
+    weekly_limit = inputs["max_hours_per_week"]
+    ratio_limit = inputs["max_adjacent_ratio"]
+    weeks_by_semester = inputs.get("semester_weeks", {})
+    weeks_unconfigured = not weeks_by_semester
+    semester_spans = _curriculum_semester_spans(docs)
+    checks, findings = 0, []
+    for doc in _role_docs(docs, "curriculum"):
+        by_semester = defaultdict(list)
+        incomplete = defaultdict(list)
+        for row in _records(doc, "$.curriculum_items[*]"):
+            semester = row.get("semester")
+            if type(semester) is not int or not 1 <= semester <= 8:
+                if not _curriculum_facultative(row):
+                    incomplete[None].append(row)
+                continue
+            by_semester[semester]
+            if not _curriculum_facultative(row):
+                by_semester[semester].append(row)
+
+        for issue in _records(doc, "$.parse_issues[*]"):
+            if _curriculum_facultative(issue):
+                continue
+            message = str(issue.get("message", ""))
+            context = _curriculum_context(issue)
+            # Не относящиеся к нагрузке замечания о компетенциях не мешают сумме.
+            if ("компетенци" in message.casefold() and not message.startswith("УП: группа выбора")):
+                continue
+            if not (any("организация обучения" in part for part in context)
+                    or message.startswith("УП: группа выбора")
+                    or "организация обучения" in message.casefold()):
+                continue
+            if issue.get("category") not in {"empty_cell", "unexpected_format", "ambiguous",
+                                             "manual_review", "not_found", "unparsed_row"}:
+                continue
+            match = next((m for part in context if (m := re.search(r"\bсеместр\s+(\d+)\b", part))), None)
+            semester = int(match.group(1)) if match else None
+            incomplete[semester if semester is not None and 1 <= semester <= 8 else None].append(issue)
+
+        if not by_semester and not incomplete:
+            checks += 1
+            findings.append(Finding("curriculum_semester_load_incomplete", "needs_review",
+                f"{doc.label}: в учебном плане нет строк нагрузки по семестрам.",
+                {"source_refs": [_source_ref(doc)]}))
+            continue
+        if incomplete[None]:
+            checks += 1
+            findings.append(Finding("curriculum_semester_load_incomplete", "needs_review",
+                f"{doc.label}: есть строки или замечания разбора без определённого семестра; "
+                "полнота расчёта не подтверждена.",
+                {"source_refs": [_source_ref(doc, r) for r in incomplete[None]]}))
+        if weeks_unconfigured and by_semester:
+            findings.append(Finding("curriculum_semester_weeks_missing", "needs_review",
+                f"{doc.label}: число недель семестров не задано — проверка недельной нагрузки "
+                "не выполнена (предел ЗЕТ и дисбаланс проверены).",
+                {"source_refs": [_source_ref(doc)],
+                 "explanation": "Укажите подтверждённое число недель в inputs.semester_weeks "
+                                "правила R-16 (rules.yaml)."}))
+        known = set(by_semester) | {semester for semester in incomplete if semester is not None}
+        # Сравниваем только соседние семестры одного документа и одного профиля.
+        semester_loads = {}
+        all_profiles = sorted({part for rows in by_semester.values() for row in rows
+                               for part in _curriculum_context(row) if part.startswith("профиль ")})
+        for semester in range(1, max(known, default=0) + 1):
+            checks += 1
+            rows = by_semester[semester]
+            refs = [_source_ref(doc, r) for r in rows] or [_source_ref(doc)]
+            bad = incomplete[semester]
+            choice_rows = [row for row in rows
+                           if not any(part.startswith("профиль ") for part in _curriculum_context(row))
+                           and ("по выбору" in str(row.get("block", "")).casefold()
+                                or any("по выбору" in part for part in _curriculum_context(row)))]
+            if choice_rows:
+                findings.append(Finding("curriculum_semester_load_incomplete", "needs_review",
+                    f"{doc.label}: семестр {semester} — дисциплины по выбору без разделения "
+                    "по профилям или траекториям; сумма нагрузки зависит от выбора.",
+                    {"semester": semester, "source_refs": [_source_ref(doc, r) for r in choice_rows]}))
+                continue
+            if bad or not rows or incomplete[None]:
+                findings.append(Finding("curriculum_semester_load_incomplete", "needs_review",
+                    f"{doc.label}: семестр {semester} — недостаточно данных для проверки нагрузки.",
+                    {"semester": semester, "source_refs": refs + [_source_ref(doc, r) for r in bad]}))
+                continue
+            common, profiles = [], defaultdict(list)
+            for row in rows:
+                profile = next((part for part in _curriculum_context(row) if part.startswith("профиль ")), None)
+                (profiles[profile] if profile else common).append(row)
+            # До разделения на профили общий семестр относится ко всем профилям.
+            # Если профильные строки уже есть, не предполагаем отсутствующие профили.
+            options = profiles.items() if profiles else [(p, []) for p in (all_profiles or ["общий план"])]
+            loads = {}
+            for profile, members in options:
+                selected = [*common, *members]
+                loads[profile] = {field: _curriculum_load_bounds(selected, field)
+                                  for field in ("credit_units", "hours_total")}
+                loads[profile]["spread"] = sorted({
+                    semester_spans[_curriculum_discipline_name(row.get("discipline_name"))]
+                    for row in selected
+                    if _curriculum_discipline_name(row.get("discipline_name")) in semester_spans})
+            semester_loads[semester] = loads
+            explanation = ("Расчёт по обязательным строкам плана, включая практики; факультативы исключены. "
+                           "Общие строки и один профиль суммируются; в каждом блоке выбирается одна траектория. "
+                           "Неявные условия выбора необходимо сверять с исходным планом.")
+            for field, limit, unit, divisor, code in (
+                ("credit_units", credit_limit, "ЗЕТ", 1, "curriculum_semester_credit_overload"),
+                ("hours_total", weekly_limit, "ак. ч./нед.", weeks_by_semester.get(semester),
+                 "curriculum_semester_weekly_overload"),
+            ):
+                missing = [profile for profile, metrics in loads.items() if metrics[field] is None]
+                if missing:
+                    findings.append(Finding("curriculum_semester_load_incomplete", "needs_review",
+                        f"{doc.label}: семестр {semester} — неполные данные поля {field}: {', '.join(missing)}.",
+                        {"semester": semester, "field": field, "profiles": missing, "source_refs": refs}))
+                if divisor is None:
+                    if weeks_by_semester:
+                        # Карта недель заполнена частично: недостающие семестры важны по отдельности.
+                        findings.append(Finding("curriculum_semester_weeks_missing", "needs_review",
+                            f"{doc.label}: семестр {semester} — число недель не задано; нагрузка в ак. ч./нед. не рассчитана.",
+                            {"semester": semester, "hours_by_profile": {
+                                p: [m[field][0][0], m[field][1][0]] for p, m in loads.items() if m[field] is not None},
+                             "limit": limit, "source_refs": refs,
+                             "explanation": "Укажите подтверждённое число недель в inputs.semester_weeks правила R-16 (rules.yaml)."}))
+                    continue
+                for profile, metrics in loads.items():
+                    bounds = metrics[field]
+                    if bounds is None:
+                        continue
+                    (low, _), (high, heavy_rows) = bounds
+                    if high / divisor <= limit:
+                        continue
+                    top = _curriculum_heaviest(doc, heavy_rows, field)
+                    spread = metrics["spread"]
+                    # Многсеместровая практика отнесена планом к последнему семестру
+                    # диапазона: превышение не гарантировано, требуется проверка распределения.
+                    definite = low / divisor > limit and not spread
+                    prefix = "" if definite else "Возможная перегрузка: "
+                    spread_note = (f" Практики с диапазоном семестров {spread} отнесены планом "
+                                   "к последнему семестру диапазона.") if spread else ""
+                    findings.append(Finding(code, "failed" if definite else "needs_review",
+                        f"{doc.label}: {prefix}семестр {semester} ({profile}): {high / divisor:g} {unit} "
+                        f"при лимите {limit:g}. Самые тяжёлые строки: {_curriculum_top_text(top, field)}.{spread_note}",
+                        {"semester": semester, "profile": profile, "field": field,
+                         "minimum": low / divisor, "maximum": high / divisor,
+                         "limit": limit, "total_hours": high if field == "hours_total" else None,
+                         "weeks": divisor if field == "hours_total" else None,
+                         "weeks_source": "rules.yaml" if field == "hours_total" else None,
+                         "spread_semesters": spread,
+                         "heaviest_rows": top, "source_refs": [_source_ref(doc, r) for r in heavy_rows],
+                         "explanation": explanation}))
+
+        for semester, left in sorted(semester_loads.items()):
+            right = semester_loads.get(semester + 1)
+            if right is None:
+                continue
+            for profile in sorted(left.keys() & right.keys()):
+                for field, unit in (("credit_units", "ЗЕТ"), ("hours_total", "ак. ч.")):
+                    a, b = left[profile][field], right[profile][field]
+                    if a is None or b is None:
+                        continue
+                    (amin, a_low), (amax, a_high) = a
+                    (bmin, b_low), (bmax, b_high) = b
+                    # Нулевые/пустые нагрузки не образуют осмысленного отношения.
+                    if min(amin, bmin) <= 0:
+                        continue
+                    possible_ratio = max(amax / bmin, bmax / amin)
+                    if possible_ratio <= ratio_limit:
+                        continue
+                    guaranteed_ratio = max(amin / bmax, bmin / amax, 1)
+                    spread = left[profile].get("spread") or right[profile].get("spread")
+                    # Многсеместровые практики искажают сравнение соседних семестров.
+                    definite = guaranteed_ratio > ratio_limit and not spread
+                    if amax / bmin >= bmax / amin:
+                        heavy_semester, heavy_rows, light_rows = semester, a_high, b_low
+                    else:
+                        heavy_semester, heavy_rows, light_rows = semester + 1, b_high, a_low
+                    top = _curriculum_heaviest(doc, heavy_rows, field)
+                    prefix = "" if definite else "Возможный "
+                    spread_note = (f" Практики с диапазоном семестров {spread} отнесены планом "
+                                   "к последнему семестру диапазона.") if spread else ""
+                    findings.append(Finding("curriculum_adjacent_semester_imbalance",
+                        "failed" if definite else "needs_review",
+                        f"{doc.label}: {prefix}дисбаланс семестров {semester} и {semester + 1} ({profile}, {unit}): "
+                        f"нагрузка различается до {possible_ratio:.2f}× при лимите {ratio_limit:g}×. "
+                        f"Самые тяжёлые строки семестра {heavy_semester}: {_curriculum_top_text(top, field)}.{spread_note}",
+                        {"semester": semester, "next_semester": semester + 1, "profile": profile,
+                         "field": field, "left_range": [amin, amax], "right_range": [bmin, bmax],
+                         "minimum_ratio": guaranteed_ratio, "maximum_ratio": possible_ratio, "limit": ratio_limit,
+                         "spread_semesters": spread,
+                         "heaviest_rows": top,
+                         "source_refs": [_source_ref(doc, r) for r in [*heavy_rows, *light_rows]],
+                         "explanation": "Сравниваются только соседние семестры одного профиля. "
+                         "При нескольких траекториях экстремумы дают границы возможного отношения; "
+                         "если превышение не гарантировано, требуется проверка совместимости вариантов."}))
+
     return _result(rule, checks, findings)
 
 
@@ -1509,6 +1813,7 @@ HANDLERS = {
     "credit_hours": _credit_hours,
     "title_credit_units": _title_credit_units,
     "semester_workload_totals": _semester_workload_totals,
+    "curriculum_semester_credits": _curriculum_semester_credits,
     "outcome_indicator_links": _outcome_indicator_links,
     "indicator_hierarchy": _indicator_hierarchy,
     "competency_coverage": _competency_coverage,
