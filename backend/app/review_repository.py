@@ -670,16 +670,16 @@ class ReviewRepository:
                     parameters["manual_rule_codes"] = list(rule_codes)
                     ruleset = {**ruleset, "required_rules": []}
                 if document_ids is not None:
-                    if rule_codes is None or "R-11" not in rule_codes:
+                    if set(rule_codes or ()) not in ({"R-11"}, {"R-17"}):
                         raise DomainError(
                             422,
-                            "Выбор документа допустим только для ручной проверки R-11",
+                            "Выбор документа допустим только для ручной проверки R-11/R-17",
                         )
                     targets = manual_check_targets(snapshot, source_documents)
                     valid_rpd = {item["document_id"] for item in targets["rpd"]}
                     invalid = [str(value) for value in document_ids if str(value) not in valid_rpd]
                     if invalid:
-                        raise DomainError(422, "Для R-11 выберите РПД из этого пакета")
+                        raise DomainError(422, "Для R-11/R-17 выберите РПД из этого пакета")
                     parameters["manual_document_ids"] = [str(value) for value in document_ids]
                 if competency_code is not None:
                     if rule_codes is None or "R-09" not in rule_codes:

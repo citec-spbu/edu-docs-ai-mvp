@@ -96,7 +96,7 @@ class ChatCheckTarget(BaseModel):
 class ChatCheckTargets(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    rule_code: Literal["R-09", "R-11"]
+    rule_code: Literal["R-09", "R-11", "R-17"]
     query: str
     targets: list[ChatCheckTarget]
     truncated: bool = False
@@ -145,7 +145,7 @@ class ChatCheckResult(BaseModel):
     version_id: UUID
     input_version_id: UUID
     output_version_id: UUID | None = None
-    scope_rule_code: Literal["R-09", "R-11"] | None = None
+    scope_rule_code: Literal["R-09", "R-11", "R-17"] | None = None
     document_id: UUID | None = None
     competency_code: str | None = None
     status: Literal["pending", "completed", "partial", "failed"]
@@ -197,7 +197,7 @@ class ChatValidationTools:
         self,
         program_id: UUID,
         version_id: UUID,
-        rule_code: Literal["R-09", "R-11"],
+        rule_code: Literal["R-09", "R-11", "R-17"],
         query: str,
     ) -> ChatCheckTargets:
         """Находит доступные цели точечной проверки по словам пользователя."""
@@ -238,7 +238,7 @@ class ChatValidationTools:
         version_id: UUID,
         request_id: str,
         *,
-        rule_code: Literal["R-09", "R-11"] | None = None,
+        rule_code: Literal["R-09", "R-11", "R-17"] | None = None,
         competency_code: str | None = None,
         document_id: UUID | None = None,
     ) -> ChatCheckResult:
@@ -249,7 +249,7 @@ class ChatValidationTools:
         review_id = self._review_for_version(program_id, version_id)
         if rule_code is None:
             if competency_code is not None or document_id is not None:
-                raise DomainError(422, "Для точечной проверки укажите правило R-09 или R-11")
+                raise DomainError(422, "Для точечной проверки укажите правило R-09, R-11 или R-17")
             check_request = CheckCreate(version_id=version_id)
         elif rule_code == "R-09":
             if not competency_code or document_id is not None:
@@ -268,7 +268,7 @@ class ChatValidationTools:
             )
         else:
             if document_id is None or competency_code is not None:
-                raise DomainError(422, "Для R-11 укажите ровно одну РПД")
+                raise DomainError(422, "Для R-11/R-17 укажите ровно одну РПД")
             available = self._manual_targets(program_id, version_id)
             if not any(UUID(str(item["document_id"])) == document_id for item in available["rpd"]):
                 raise DomainError(
@@ -278,7 +278,7 @@ class ChatValidationTools:
                 )
             check_request = CheckCreate(
                 version_id=version_id,
-                rule_codes=["R-11"],
+                rule_codes=[rule_code],
                 document_ids=[document_id],
             )
         request_hash = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
@@ -435,10 +435,10 @@ def register_chat_validation_tools(agent: Agent) -> None:
     @agent.tool
     async def list_program_check_targets(
         ctx: RunContext[ChatDeps],
-        rule_code: Literal["R-09", "R-11"],
+        rule_code: Literal["R-09", "R-11", "R-17"],
         query: Annotated[str, Field(min_length=1, max_length=300)],
     ) -> ChatCheckTargets:
-        """Находит точные цели для проверки R-09 или R-11 по коду/названию."""
+        """Находит точные цели для проверки R-09, R-11 или R-17 по коду/названию."""
 
         deps = ctx.deps
         return await asyncio.to_thread(
@@ -452,14 +452,14 @@ def register_chat_validation_tools(agent: Agent) -> None:
     @agent.tool
     async def request_program_check(
         ctx: RunContext[ChatDeps],
-        rule_code: Literal["R-09", "R-11"] | None = None,
+        rule_code: Literal["R-09", "R-11", "R-17"] | None = None,
         competency_code: Annotated[str | None, Field(max_length=200)] = None,
         document_id: UUID | None = None,
     ) -> ChatCheckResult:
-        """Запускает общую проверку или точечную R-09/R-11 по выбранной цели.
+        """Запускает общую проверку или точечную R-09/R-11/R-17 по выбранной цели.
 
         Для общей проверки оставь все параметры выбора пустыми. Для R-09 передай
-        точный competency_code из list_program_check_targets, для R-11 — точный
+        точный competency_code из list_program_check_targets, для R-11/R-17 — точный
         document_id оттуда же. Вызывай по явной просьбе пользователя. Проверка
         асинхронная; при pending запомни check_job_id для read_program_check.
         completed означает завершение, но не прохождение правил.

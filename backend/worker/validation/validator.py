@@ -18,6 +18,7 @@ if __package__:
     )
     from .semantic_llm import SemanticEvaluator
     from .semantic_rpd import evaluate_rpd_alignment
+    from .semantic_theory_practice import evaluate_theory_practice
     from .semantic_coverage import CoverageDocument, evaluate_competency_coverage
 else:  # Поддерживаем и прямой запуск validator.py.
     from indicator_formulations import IndicatorDocument, evaluate_indicator_formulations
@@ -27,6 +28,7 @@ else:  # Поддерживаем и прямой запуск validator.py.
     )
     from semantic_llm import SemanticEvaluator
     from semantic_rpd import evaluate_rpd_alignment
+    from semantic_theory_practice import evaluate_theory_practice
     from semantic_coverage import CoverageDocument, evaluate_competency_coverage
 
 try:
@@ -549,6 +551,23 @@ def _semantic_rpd_alignment(
 
 
 
+
+
+def _semantic_theory_practice(rule, docs, semantic_evaluator=None, document_ids=None):
+    selected = {str(value) for value in (document_ids or [])}
+    checks, findings = 0, []
+    for doc in docs:
+        if doc.role != "rpd" or str(doc.document_id) not in selected:
+            continue
+        count, rows = evaluate_theory_practice(
+            document_label=doc.label,
+            course_content=_records(doc, rule["inputs"]["course_content_path"]),
+            disciplines=_records(doc, "$.disciplines[*]"),
+            llm_config=rule.get("llm", {}), evaluator=semantic_evaluator,
+        )
+        checks += count
+        findings.extend(Finding(**row) for row in rows)
+    return _result(rule, checks, findings)
 
 
 def _valid_load(value: Any) -> bool:
@@ -1520,10 +1539,12 @@ HANDLERS = {
     "reference_exists": _references,
     "unique_by_fields": _unique,
     "semantic_rpd_alignment": _semantic_rpd_alignment,
+    "semantic_theory_practice": _semantic_theory_practice,
     "indicator_formulation_consistency": _indicator_formulation_consistency,
 }
 SEMANTIC_RULE_TYPES = {
     "semantic_rpd_alignment",
+    "semantic_theory_practice",
     "competency_coverage",
 }
 
@@ -1542,7 +1563,7 @@ def run_validation(
 
     Для graph_validation вызывающая сторона должна передать JSON-проекции той
     версии графа, которую проверяет, а не исходный, уже устаревший пакет.
-    Вручную R-11 проверяет одну РПД из ``document_ids``, а R-09 — только
+    Вручную R-11 и R-17 проверяют одну РПД из ``document_ids``, а R-09 — только
     ``competency_code`` по всем связанным источникам программы.
     """
     if phase not in VALIDATION_PHASES:
@@ -1567,11 +1588,11 @@ def run_validation(
             raise ValidationError(
                 "Нельзя запустить вручную правила: " + ", ".join(sorted(invalid_codes))
             )
-    if document_ids is not None or "R-11" in (requested_rule_codes or ()):
-        if requested_rule_codes != {"R-11"} or not document_ids or len(document_ids) != 1 or competency_code is not None:
-            raise ValidationError("Для R-11 укажите одну РПД")
-        if not any(doc.role == "rpd" and str(doc.document_id) == str(document_ids[0]) for doc in docs):
-            raise ValidationError("Выбранная РПД не найдена во входных документах")
+    if document_ids is not None or {"R-11", "R-17"}.intersection(requested_rule_codes or ()):
+        if requested_rule_codes not in ({"R-11"}, {"R-17"}) or not document_ids or len(document_ids) != 1 or competency_code is not None:
+            raise ValidationError("Для R-11/R-17 укажите одну РПД")
+        if sum(doc.role == "rpd" and str(doc.document_id) == str(document_ids[0]) for doc in docs) != 1:
+            raise ValidationError("Выбранная РПД не найдена или неоднозначна во входных документах")
     if competency_code is not None or "R-09" in (requested_rule_codes or ()):
         if requested_rule_codes != {"R-09"} or not competency_code or document_ids is not None:
             raise ValidationError("Для R-09 укажите одну компетенцию")
@@ -1594,7 +1615,7 @@ def run_validation(
         handler = HANDLERS.get(rule.get("type"))
         if handler is None:
             raise ValidationError(f"Нет обработчика типа {rule.get('type')!r}")
-        if rule.get("type") == "semantic_rpd_alignment":
+        if rule.get("type") in {"semantic_rpd_alignment", "semantic_theory_practice"}:
             results.append(handler(rule, docs, semantic_evaluator, document_ids))
         elif rule.get("type") == "competency_coverage":
             results.append(handler(rule, docs, semantic_evaluator, competency_code))

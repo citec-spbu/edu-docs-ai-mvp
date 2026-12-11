@@ -35,6 +35,7 @@ export function ruleDisplayLabel(ruleCode: string): string {
     case "R-08-semantic": return "Формулировки индикаторов";
     case "R-08-local-reference": return "Связи индикаторов и компетенций";
     case "R-09": return "Покрытие компетенций учебным планом";
+    case "R-17": return "Теория до практики";
     case "R-11": return "Результаты обучения и содержание дисциплин";
     case "Парсер": return "Разбор документов";
     default: return "Проверка документов";
