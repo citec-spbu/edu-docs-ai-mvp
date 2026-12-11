@@ -74,7 +74,7 @@ def test_backend_runs_only_active_rules_on_real_documents(monkeypatch):
             if rule["status"] != "draft" and phase in rule["phases"]
             and rule.get("run_mode", "automatic") == "automatic"
         }
-        assert {"R-09", "R-11"}.isdisjoint(phase_coverage)
+        assert {"R-09", "R-11", "R-17"}.isdisjoint(phase_coverage)
         assert phase_result["ruleset"]["required_rules"] == (
             [] if phase == "document_reconciliation"
             else ["R-01-graph", "R-08-local-reference", "R-04"]
