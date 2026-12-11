@@ -362,3 +362,43 @@ rules:
     status: "ready"
     required_for_confirmation: false
     notes: "Проверяется при наличии явно указанных языков в РПД/РПП и характеристике."
+
+  - id: "R-19"
+    phases: ["graph_validation"]
+    name: "Дублирование тем между дисциплинами"
+    type: "semantic_topic_duplication"
+    status: "ready"
+    run_mode: "manual"
+    required_for_confirmation: false
+    scope:
+      document_types: ["rpd"]
+    inputs:
+      disciplines_path: "$.disciplines[*]"
+      course_content_path: "$.course_content[*]"
+      limits:
+        topic_overlap_threshold: 0.25
+        max_pairs_per_program: 30
+        max_topics_per_side: 40
+    llm:
+      model_env: "VALIDATION_LLM_MODEL"
+      api_key_env: "VALIDATION_LLM_API_KEY"
+      api_base_env: "VALIDATION_LLM_API_BASE"
+      prompt_version: "r19-v1"
+      timeout_seconds: 180
+      max_tokens: 3000
+      temperature: 1
+      disable_thinking: true
+    registry:
+      kind: "project_semantic_rule"
+      issue: 6
+      rule_id: "R-19"
+      reference: "РПД: раздел 2 — темы дисциплин; пары одной траектории"
+    notes: >-
+      Кандидатные пары отбираются пересечением токенов тем (Жаккар,
+      порог в inputs.limits); пары дисциплин разных профилей (ТОП и
+      Стандарт по имени файла) не сравниваются — студент проходит одну
+      траекторию. Для каждой пары модель различает duplicate,
+      related_prerequisite и distinct; карточка needs_review — только
+      duplicate, с темами обеих сторон и источниками. Недоступность
+      модели прерывает проверку одной карточкой. Нужны переменные
+      VALIDATION_LLM_MODEL и VALIDATION_LLM_API_KEY.

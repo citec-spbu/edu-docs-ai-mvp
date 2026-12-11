@@ -19,6 +19,7 @@ if __package__:
     from .semantic_llm import SemanticEvaluator
     from .semantic_rpd import evaluate_rpd_alignment
     from .semantic_coverage import CoverageDocument, evaluate_competency_coverage
+    from .semantic_duplication import evaluate_topic_duplication
 else:  # Поддерживаем и прямой запуск validator.py.
     from indicator_formulations import IndicatorDocument, evaluate_indicator_formulations
     from text_normalization import (
@@ -823,6 +824,31 @@ def _semester_workload_totals(rule: Mapping[str, Any], docs: Sequence[Document])
     return _result(rule, checks, findings)
 
 
+def _semantic_topic_duplication(
+    rule: Mapping[str, Any],
+    docs: Sequence[Document],
+    semantic_evaluator: SemanticEvaluator | None = None,
+) -> RuleResult:
+    """R-19 сравнивает дисциплины всей программы: единица проверки — пара."""
+    inputs = rule["inputs"]
+    entries = []
+    for doc in docs:
+        if doc.role != "rpd":
+            continue
+        entries.append({
+            "label": doc.label,
+            "disciplines": list(_records(doc, inputs["disciplines_path"])),
+            "course_content": list(_records(doc, inputs["course_content_path"])),
+        })
+    merged = {**rule.get("llm", {}), **inputs.get("limits", {})}
+    checks, findings = evaluate_topic_duplication(
+        documents=entries,
+        llm_config=merged,
+        evaluator=semantic_evaluator,
+    )
+    return _result(rule, checks, [Finding(**item) for item in findings])
+
+
 def _outcome_indicator_links(rule: Mapping[str, Any], docs: Sequence[Document]) -> RuleResult:
     """R-10: direct CKMV links; explicit competency paths for RPD/RPP."""
     checks, findings = 0, []
@@ -1520,11 +1546,13 @@ HANDLERS = {
     "reference_exists": _references,
     "unique_by_fields": _unique,
     "semantic_rpd_alignment": _semantic_rpd_alignment,
+    "semantic_topic_duplication": _semantic_topic_duplication,
     "indicator_formulation_consistency": _indicator_formulation_consistency,
 }
 SEMANTIC_RULE_TYPES = {
     "semantic_rpd_alignment",
     "competency_coverage",
+    "semantic_topic_duplication",
 }
 
 
