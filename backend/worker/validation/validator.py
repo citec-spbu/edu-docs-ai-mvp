@@ -29,6 +29,7 @@ else:  # Поддерживаем и прямой запуск validator.py.
     from semantic_llm import SemanticEvaluator
     from semantic_rpd import evaluate_rpd_alignment
     from semantic_coverage import CoverageDocument, evaluate_competency_coverage
+    from semantic_duplication import evaluate_topic_duplication
 
 try:
     import yaml
