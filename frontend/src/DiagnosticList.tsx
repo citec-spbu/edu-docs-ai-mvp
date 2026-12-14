@@ -28,16 +28,18 @@ function GroupAcceptance({ group, acceptance }: { group: DiagnosticGroup; accept
   );
 }
 
-function DocumentDiagnostics({ items }: { items: Diagnostic[] }) {
+function DocumentDiagnostics({ items, groupTitle }: { items: Diagnostic[]; groupTitle: string }) {
   const [expanded, setExpanded] = useState(false);
   const [limit, setLimit] = useState(PAGE_SIZE);
   const names = items[0]?.documents.map((document) => document.name).join(" · ") || "Пакет документов";
+  const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
   return <li>
     <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary className="diagnostic-sources">{names} · Записей: {items.length}</summary>
       {expanded && <>
         <ul className="diagnostic-records">{items.slice(0, limit).map((item) => <li key={item.id}>
-          <p>{item.message}</p>
+          {/* Заголовок группы — сообщение первой записи: не повторяем его в раскрытии. */}
+          {normalize(item.message) !== normalize(groupTitle) && <p>{item.message}</p>}
           {item.detail && <p className="diagnostic-detail">{item.detail}</p>}
         </li>)}</ul>
         {items.length > limit && <button type="button" className="secondary-button"
@@ -84,7 +86,7 @@ function DiagnosticGroupCard({ group, acceptance, query }: {
               Смысловую оценку проверяет специалист. Отсутствие извлечённых данных требует проверки парсинга.
             </p>}
             <ul>{documentGroups.slice(0, limit).map(([id, items]) => (
-              <DocumentDiagnostics key={id} items={items} />
+              <DocumentDiagnostics key={id} items={items} groupTitle={group.title} />
             ))}</ul>
             {documentGroups.length > limit && <button type="button" className="secondary-button"
               onClick={() => setLimit((current) => current + PAGE_SIZE)}>
