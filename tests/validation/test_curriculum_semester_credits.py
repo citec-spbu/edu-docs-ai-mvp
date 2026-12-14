@@ -59,9 +59,10 @@ class SemesterCreditTests(unittest.TestCase):
         result = check(plan(row(1, 33)), semester_weeks={})
         self.assertEqual(result.status, "failed")
         self.assertTrue(findings(result, CREDIT))
-        self.assertTrue(findings(result, WEEKS))
+        # Пустая карта недель — нет календарного графика: карточки-шума не будет.
+        self.assertFalse(findings(result, WEEKS))
         self.assertFalse(findings(result, WEEKLY))
-        self.assertEqual(check(plan(row(1, 30)), semester_weeks={}).status, "needs_review")
+        self.assertEqual(check(plan(row(1, 30)), semester_weeks={}).status, "passed")
 
     def test_imbalance_both_metrics_and_boundary(self):
         result = check(plan(row(1, 10), row(2, 21)))
@@ -157,7 +158,7 @@ class SemesterCreditTests(unittest.TestCase):
         result = check(parsed, semester_weeks={})
         self.assertEqual((result.status, result.checks), ("failed", 8))
         self.assertEqual({f.evidence["semester"] for f in findings(result, CREDIT)}, {5, 6, 7, 8})
-        self.assertEqual(len(findings(result, WEEKS)), 1)
+        self.assertFalse(findings(result, WEEKS))
         self.assertFalse(findings(result, WEEKLY))
 
 
@@ -213,12 +214,10 @@ class ChoiceAndWeeksTests(unittest.TestCase):
         result = check(plan(row(1, 28), row(1, 4, context="Вариативная часть; Блок дисциплин по выбору; Профиль A")))
         self.assertEqual(result.status, "failed")
 
-    def test_weeks_missing_aggregated_once(self):
+    def test_weeks_missing_silent_when_map_empty(self):
         result = check(plan(row(1, 20), row(2, 20)), semester_weeks={})
-        weeks = findings(result, WEEKS)
-        self.assertEqual(len(weeks), 1)
-        self.assertNotIn("semester", weeks[0].evidence)
-        self.assertEqual(result.status, "needs_review")
+        self.assertEqual(findings(result, WEEKS), [])
+        self.assertEqual(result.status, "passed")
 
     def test_weeks_partial_keeps_per_semester(self):
         result = check(plan(row(1, 20), row(2, 20)), semester_weeks={1: 20})

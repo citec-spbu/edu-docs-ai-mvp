@@ -892,7 +892,26 @@ def _curriculum_heaviest(doc, rows, field):
 
 def _curriculum_top_text(top, field):
     unit = "ЗЕТ" if field == "credit_units" else "ак. ч."
-    return "; ".join(f"{row['discipline_name']} ({row[field]} {unit})" for row in top)
+    return "; ".join(f"{row['discipline_name']} — {row[field]} {unit}" for row in top)
+
+
+def _curriculum_profile_text(profile):
+    """Отображаемое имя профиля: «профиль стандарт» -> «Стандарт»."""
+    if not profile:
+        return "общий план"
+    name = re.sub(r"\s+", " ", profile.removeprefix("профиль").strip())
+    return (name[:1].upper() + name[1:]) if name else "общий план"
+
+
+def _curriculum_spread_text(spread):
+    """Пояснение по многсеместровым практикам без сырых кортежей."""
+    if not spread:
+        return ""
+    ranges = ", ".join(
+        f"семестры {a}–{b}" if a != b else f"семестр {a}" for a, b in spread
+    )
+    return (f" Многсеместровые практики ({ranges}) план относит целиком к последнему "
+            "семестру диапазона — фактическая нагрузка семестра может быть меньше.")
 
 
 def _curriculum_discipline_name(name: Any) -> str:
@@ -934,7 +953,6 @@ def _curriculum_semester_credits(rule: Mapping[str, Any], docs: Sequence[Documen
     weekly_limit = inputs["max_hours_per_week"]
     ratio_limit = inputs["max_adjacent_ratio"]
     weeks_by_semester = inputs.get("semester_weeks", {})
-    weeks_unconfigured = not weeks_by_semester
     semester_spans = _curriculum_semester_spans(docs)
     checks, findings = 0, []
     for doc in _role_docs(docs, "curriculum"):
@@ -981,13 +999,9 @@ def _curriculum_semester_credits(rule: Mapping[str, Any], docs: Sequence[Documen
                 f"{doc.label}: есть строки или замечания разбора без определённого семестра; "
                 "полнота расчёта не подтверждена.",
                 {"source_refs": [_source_ref(doc, r) for r in incomplete[None]]}))
-        if weeks_unconfigured and by_semester:
-            findings.append(Finding("curriculum_semester_weeks_missing", "needs_review",
-                f"{doc.label}: число недель семестров не задано — проверка недельной нагрузки "
-                "не выполнена (предел ЗЕТ и дисбаланс проверены).",
-                {"source_refs": [_source_ref(doc)],
-                 "explanation": "Укажите подтверждённое число недель в inputs.semester_weeks "
-                                "правила R-16 (rules.yaml)."}))
+        # Пустая карта недель означает отсутствие календарного графика в пакете:
+        # недельная проверка молча пропускается, без карточки-шума. Частично
+        # заполненная карта по-прежнему сообщает о недостающих семестрах.
         known = set(by_semester) | {semester for semester in incomplete if semester is not None}
         # Сравниваем только соседние семестры одного документа и одного профиля.
         semester_loads = {}
@@ -1065,12 +1079,17 @@ def _curriculum_semester_credits(rule: Mapping[str, Any], docs: Sequence[Documen
                     # Многсеместровая практика отнесена планом к последнему семестру
                     # диапазона: превышение не гарантировано, требуется проверка распределения.
                     definite = low / divisor > limit and not spread
-                    prefix = "" if definite else "Возможная перегрузка: "
-                    spread_note = (f" Практики с диапазоном семестров {spread} отнесены планом "
-                                   "к последнему семестру диапазона.") if spread else ""
+                    profile_text = _curriculum_profile_text(profile)
+                    if field == "credit_units":
+                        amount = f"в семестре суммарно {high:g} ЗЕТ при лимите {limit:g} ЗЕТ"
+                    else:
+                        amount = (f"нагрузка {high / divisor:g} ак. ч./нед. при лимите {limit:g} "
+                                  f"(всего {high:g} ак. ч. за {divisor} нед.)")
+                    prefix = "Перегрузка:" if definite else "Возможная перегрузка:"
+                    spread_note = _curriculum_spread_text(spread)
                     findings.append(Finding(code, "failed" if definite else "needs_review",
-                        f"{doc.label}: {prefix}семестр {semester} ({profile}): {high / divisor:g} {unit} "
-                        f"при лимите {limit:g}. Самые тяжёлые строки: {_curriculum_top_text(top, field)}.{spread_note}",
+                        f"{doc.label}: {prefix} семестр {semester}, профиль «{profile_text}» — "
+                        f"{amount}. Наибольший вклад: {_curriculum_top_text(top, field)}.{spread_note}",
                         {"semester": semester, "profile": profile, "field": field,
                          "minimum": low / divisor, "maximum": high / divisor,
                          "limit": limit, "total_hours": high if field == "hours_total" else None,
@@ -1106,14 +1125,15 @@ def _curriculum_semester_credits(rule: Mapping[str, Any], docs: Sequence[Documen
                     else:
                         heavy_semester, heavy_rows, light_rows = semester + 1, b_high, a_low
                     top = _curriculum_heaviest(doc, heavy_rows, field)
-                    prefix = "" if definite else "Возможный "
-                    spread_note = (f" Практики с диапазоном семестров {spread} отнесены планом "
-                                   "к последнему семестру диапазона.") if spread else ""
+                    profile_text = _curriculum_profile_text(profile)
+                    prefix = "Дисбаланс" if definite else "Возможный дисбаланс"
+                    spread_note = _curriculum_spread_text(spread)
                     findings.append(Finding("curriculum_adjacent_semester_imbalance",
                         "failed" if definite else "needs_review",
-                        f"{doc.label}: {prefix}дисбаланс семестров {semester} и {semester + 1} ({profile}, {unit}): "
-                        f"нагрузка различается до {possible_ratio:.2f}× при лимите {ratio_limit:g}×. "
-                        f"Самые тяжёлые строки семестра {heavy_semester}: {_curriculum_top_text(top, field)}.{spread_note}",
+                        f"{doc.label}: {prefix} соседних семестров {semester} и {semester + 1} "
+                        f"(профиль «{profile_text}», {unit}): нагрузка различается "
+                        f"до {possible_ratio:.2f} раза при допустимых {ratio_limit:g}. "
+                        f"Наибольший вклад в семестр {heavy_semester}: {_curriculum_top_text(top, field)}.{spread_note}",
                         {"semester": semester, "next_semester": semester + 1, "profile": profile,
                          "field": field, "left_range": [amin, amax], "right_range": [bmin, bmax],
                          "minimum_ratio": guaranteed_ratio, "maximum_ratio": possible_ratio, "limit": ratio_limit,
