@@ -209,6 +209,8 @@ def test_list_manual_check_targets_matches_document_and_competency(monkeypatch):
 
     tools = chat_validation.ChatValidationTools(object())
     rpd = tools.list_targets(program_id, version_id, "R-11", "глубокое обучение")
+    theory = tools.list_targets(program_id, version_id, "R-17", "глубокое обучение")
+    assert theory.targets == rpd.targets
     competency = tools.list_targets(program_id, version_id, "R-09", "ПКП-ППК-ДА3")
 
     assert [(item.document_id, item.label) for item in rpd.targets] == [
@@ -219,14 +221,14 @@ def test_list_manual_check_targets_matches_document_and_competency(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("rule_code", ["R-09", "R-11"])
+@pytest.mark.parametrize("rule_code", ["R-09", "R-11", "R-17"])
 def test_request_check_creates_only_the_selected_manual_scope(monkeypatch, rule_code):
     program_id, version_id, review_id, rpd_id, documents = _manual_check_fixture(monkeypatch)
     job_id = uuid4()
     target_params = (
         {"manual_rule_codes": ["R-09"], "manual_competency_code": "ПКП-ППК-ДА3"}
         if rule_code == "R-09"
-        else {"manual_rule_codes": ["R-11"], "manual_document_ids": [str(rpd_id)]}
+        else {"manual_rule_codes": [rule_code], "manual_document_ids": [str(rpd_id)]}
     )
     calls = {}
 
@@ -256,7 +258,7 @@ def test_request_check_creates_only_the_selected_manual_scope(monkeypatch, rule_
     kwargs = (
         {"rule_code": "R-09", "competency_code": "ПКП-ППК-ДА3"}
         if rule_code == "R-09"
-        else {"rule_code": "R-11", "document_id": rpd_id}
+        else {"rule_code": rule_code, "document_id": rpd_id}
     )
     result = chat_validation.ChatValidationTools(object()).request_check(
         program_id, version_id, "scoped-tool-call", **kwargs
@@ -272,7 +274,7 @@ def test_request_check_creates_only_the_selected_manual_scope(monkeypatch, rule_
     else:
         assert calls["body"].document_ids == [rpd_id]
         assert calls["body"].competency_code is None
-        assert result.scope_rule_code == "R-11"
+        assert result.scope_rule_code == rule_code
         assert result.document_id == rpd_id
 
 

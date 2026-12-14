@@ -343,7 +343,7 @@ export type PackageComposition = {
   documents: PackageDocument[];
 };
 
-export type OptionalRuleCode = "R-09" | "R-11";
+export type OptionalRuleCode = "R-09" | "R-11" | "R-17";
 
 export type ImportSession = {
   programId: string;
@@ -389,7 +389,7 @@ export function loadSession(): ImportSession | null {
     if (value.optionalRuleCheckJobIds && typeof value.optionalRuleCheckJobIds === "object"
       && !Array.isArray(value.optionalRuleCheckJobIds)) {
       const savedChecks = value.optionalRuleCheckJobIds as Record<string, unknown>;
-      for (const code of ["R-09", "R-11"] as const) {
+      for (const code of ["R-09", "R-11", "R-17"] as const) {
         if (typeof savedChecks[code] === "string") optionalRuleCheckJobIds[code] = savedChecks[code];
       }
     }

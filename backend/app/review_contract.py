@@ -364,9 +364,9 @@ CompetencyCode = Annotated[str, StringConstraints(strip_whitespace=True, min_len
 
 def _check_manual_scope(rule_codes, document_ids, competency_code):
     rules = set(rule_codes or ())
-    if "R-11" in rules or document_ids is not None:
-        if rules != {"R-11"} or not document_ids or len(document_ids) != 1 or competency_code is not None:
-            raise ValueError("Для R-11 выберите одну РПД и запустите правило отдельно")
+    if {"R-11", "R-17"}.intersection(rules) or document_ids is not None:
+        if rules not in ({"R-11"}, {"R-17"}) or not document_ids or len(document_ids) != 1 or competency_code is not None:
+            raise ValueError("Для R-11/R-17 выберите одну РПД и запустите правило отдельно")
     if "R-09" in rules or competency_code is not None:
         if rules != {"R-09"} or not competency_code or document_ids is not None:
             raise ValueError("Для R-09 выберите одну компетенцию и запустите правило отдельно")

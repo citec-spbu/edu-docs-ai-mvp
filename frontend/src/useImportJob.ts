@@ -782,7 +782,7 @@ export function useImportJob() {
         timers.set(ruleCode, setTimeout(() => void poll(ruleCode, jobId), 3000));
       }
     };
-    for (const ruleCode of ["R-09", "R-11"] as const) {
+    for (const ruleCode of ["R-09", "R-11", "R-17"] as const) {
       const jobId = session.optionalRuleCheckJobIds[ruleCode];
       if (jobId) void poll(ruleCode, jobId);
     }
@@ -1204,7 +1204,7 @@ export function useImportJob() {
           body: JSON.stringify({
             version_id: current.versionId,
             rule_codes: [ruleCode],
-            ...(ruleCode === "R-11" ? { document_ids: [target] } : { competency_code: target }),
+            ...(ruleCode !== "R-09" ? { document_ids: [target] } : { competency_code: target }),
           }),
         },
       );
