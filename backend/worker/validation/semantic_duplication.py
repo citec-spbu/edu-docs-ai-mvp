@@ -177,10 +177,12 @@ def evaluate_topic_duplication(
     documents: Sequence[Mapping[str, Any]],
     llm_config: Mapping[str, Any],
     evaluator: SemanticEvaluator | None = None,
-) -> tuple[int, list[dict[str, Any]]]:
+) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
     """Сравнить дисциплины программы по пересечению тем.
 
-    Возвращает число проверенных пар и находки; все находки — ``needs_review``.
+    Возвращает число проверенных пар, находки (все — ``needs_review``) и сводку
+    для интерфейса: сколько РПД участвовало, какие пары сравнивались и как модель
+    их классифицировала.
     """
     threshold = llm_config.get("topic_overlap_threshold", 0.25)
     if (not isinstance(threshold, (int, float)) or isinstance(threshold, bool)
@@ -203,13 +205,24 @@ def evaluate_topic_duplication(
     ]
     cards = [card for card in cards if card.topics]
     pairs = _candidate_pairs(cards, threshold=threshold, limit=max_pairs)
+    summary: dict[str, Any] = {
+        "documents": len(cards),
+        "threshold": threshold,
+        "pairs": [],
+        "verdicts": {},
+        "model_checked": bool(pairs),
+    }
     if not pairs:
-        return 0, []
+        return 0, [], summary
 
     checks = 0
     findings: list[dict[str, Any]] = []
     for first, second, similarity in pairs:
         checks += 1
+        summary["pairs"].append({
+            "a": ", ".join(first.names) or first.label,
+            "b": ", ".join(second.names) or second.label,
+        })
         payload = {
             "discipline_a": {
                 "document": first.label,
@@ -230,6 +243,7 @@ def evaluate_topic_duplication(
             )
         except Exception as exc:
             # Недоступная модель не даст оценить и остальные пары — не плодим карточки.
+            summary["model_checked"] = checks > 1
             error_message = (
                 str(exc)
                 if isinstance(exc, SemanticEvaluationUnavailable)
@@ -245,6 +259,7 @@ def evaluate_topic_duplication(
 
         classification = response.get("classification") if isinstance(response, Mapping) else None
         if classification not in {"duplicate", "related_prerequisite", "distinct"}:
+            summary["verdicts"]["unclassified"] = summary["verdicts"].get("unclassified", 0) + 1
             findings.append(_finding(
                 "topic_duplication_response_invalid",
                 f"Пара «{first.label}» и «{second.label}»: модель вернула ответ без "
@@ -252,6 +267,7 @@ def evaluate_topic_duplication(
                 extra={"similarity": round(similarity, 3)},
             ))
             continue
+        summary["verdicts"][classification] = summary["verdicts"].get(classification, 0) + 1
         if classification != "duplicate":
             continue
 
@@ -301,4 +317,4 @@ def evaluate_topic_duplication(
             },
         ))
 
-    return checks, findings
+    return checks, findings, summary

@@ -86,6 +86,8 @@ class RuleResult:
     findings: list[Finding] = field(default_factory=list)
     # R-09: краткое резюме по каждой компетенции (code/status/reason) для интерфейса.
     summaries: list[dict] = field(default_factory=list)
+    # Развёрнутая сводка результата правила; заменяет общий текст в интерфейсе.
+    reason: str | None = None
 
 
 @dataclass
@@ -842,12 +844,54 @@ def _semantic_topic_duplication(
             "course_content": list(_records(doc, inputs["course_content_path"])),
         })
     merged = {**rule.get("llm", {}), **inputs.get("limits", {})}
-    checks, findings = evaluate_topic_duplication(
+    checks, findings, summary = evaluate_topic_duplication(
         documents=entries,
         llm_config=merged,
         evaluator=semantic_evaluator,
     )
-    return _result(rule, checks, [Finding(**item) for item in findings])
+    result = _result(rule, checks, [Finding(**item) for item in findings])
+    result.reason = _topic_duplication_summary(checks, summary, findings)
+    return result
+
+
+def _topic_duplication_summary(
+    checks: int, summary: Mapping[str, Any], findings: Sequence[Finding],
+) -> str:
+    """Человекочитаемая сводка прогона R-19 для карточки проверки."""
+    documents = summary.get("documents", 0)
+    threshold = summary.get("threshold")
+    pairs = summary.get("pairs", [])
+    verdicts = dict(summary.get("verdicts", {}))
+    pair_names = [f"«{pair.get('a', '?')}» ↔ «{pair.get('b', '?')}»" for pair in pairs[:3]]
+    if not pairs:
+        return (
+            f"Сопоставление тем по {documents} РПД не нашло пар дисциплин с пересечением "
+            f"тем не ниже {threshold}: сравнивать нечего. Порог задаётся параметром "
+            "topic_overlap_threshold."
+        )
+    checked = f"Сравнено {checks} пар самых похожих дисциплин из {documents} РПД"
+    tail = ""
+    duplicates = verdicts.get("duplicate", 0)
+    unclassified = verdicts.get("unclassified", 0)
+    if duplicates:
+        tail = f"обнаружено {duplicates} возможных дублей — см. замечания"
+        if unclassified:
+            tail += f", {unclassified} ответов модели не распознаны"
+        return f"{checked}: {', '.join(pair_names)}. По итогам {tail}."
+    if not summary.get("model_checked"):
+        return (
+            f"{checked}, но модель недоступна с первой пары — вердиктов нет, "
+            "проверку стоит повторить."
+        )
+    graded = sum(verdicts.values())
+    tail = (
+        f"модель признала все {graded} пар углублением или пререквизитами "
+        "(связанными курсами), а не повторным преподаванием тем"
+        if graded else "вердиктов модели не получено"
+    )
+    if unclassified:
+        tail += f"; {unclassified} ответов модели не распознаны и отмечены карточками"
+    return f"{checked}: {', '.join(pair_names)}. По итогам {tail}."
 
 
 def _outcome_indicator_links(rule: Mapping[str, Any], docs: Sequence[Document]) -> RuleResult:
