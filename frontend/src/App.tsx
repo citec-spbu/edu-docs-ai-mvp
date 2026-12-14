@@ -75,6 +75,11 @@ const optionalRuleOptions: Array<{ code: OptionalRuleCode; title: string; descri
     title: "Порядок теории и практики",
     description: "Проверяет наличие необходимой теории и её порядок относительно практических занятий одной РПД.",
   },
+  {
+    code: "R-19",
+    title: "Дублирование тем",
+    description: "Ищет одни и те же темы в разных дисциплинах программы.",
+  },
 ];
 
 type ParsedProgram = {
@@ -2029,7 +2034,8 @@ function App() {
                         <div className="optional-rule-check-grid">
                           {optionalRuleOptions.map(({ code, title, description }) => {
                             const targets = processing.reviewDetails?.manual_check_targets;
-                            const isRpdCheck = code !== "R-09";
+                            const isProgramCheck = code === "R-19";
+                            const isRpdCheck = code !== "R-09" && !isProgramCheck;
                             const options = isRpdCheck
                               ? (targets?.rpd ?? []).map((doc) => ({
                                   value: doc.document_id,
@@ -2048,8 +2054,11 @@ function App() {
                             const previousTarget = isRpdCheck ? previous?.document_ids?.[0] : previous?.competency_code;
                             const launch = processing.optionalRuleLaunch?.ruleCode === code
                               ? processing.optionalRuleLaunch : null;
-                            const check = previousTarget && !launch ? previous : undefined;
-                            const targetLabel = options.find((option) => option.value === previousTarget)?.label
+                            const check = isProgramCheck
+                              ? (launch ? undefined : previous)
+                              : (previousTarget && !launch ? previous : undefined);
+                            const targetLabel = isProgramCheck ? "по всей программе"
+                              : options.find((option) => option.value === previousTarget)?.label
                               ?? previousTarget;
                             const running = Boolean(check && ["pending", "processing"].includes(check.status));
                             const coverage = check?.report?.coverage.find((item) => item.rule_code === code);
@@ -2072,34 +2081,37 @@ function App() {
                                   <p>{description}</p>
                                 </div>
                                 <div className="optional-rule-document-scope">
-                                    <label htmlFor={`${code}-scope`}>
-                                      {isRpdCheck ? "Рабочая программа дисциплины" : "Компетенция"}
-                                      <select
-                                        id={`${code}-scope`}
-                                        value={target}
-                                        disabled={!options.length || !processing.optionalChecksReady ||
-                                          processing.reviewBusy || optionalCheckIsRunning}
-                                        onChange={(event) => chooseTarget(event.target.value)}
-                                      >
-                                        <option value="">{isRpdCheck ? "Выберите одну РПД" : "Выберите одну компетенцию"}</option>
-                                        {options.map((option) => (
-                                          <option key={option.value} value={option.value}>
-                                            {option.label}
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </label>
+                                    {!isProgramCheck && (
+                                      <label htmlFor={`${code}-scope`}>
+                                        {isRpdCheck ? "Рабочая программа дисциплины" : "Компетенция"}
+                                        <select
+                                          id={`${code}-scope`}
+                                          value={target}
+                                          disabled={!options.length || !processing.optionalChecksReady ||
+                                            processing.reviewBusy || optionalCheckIsRunning}
+                                          onChange={(event) => chooseTarget(event.target.value)}
+                                        >
+                                          <option value="">{isRpdCheck ? "Выберите одну РПД" : "Выберите одну компетенцию"}</option>
+                                          {options.map((option) => (
+                                            <option key={option.value} value={option.value}>
+                                              {option.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </label>
+                                    )}
                                     <button
                                       className="secondary-button"
                                       type="button"
                                       disabled={
-                                        !target || !processing.optionalChecksReady || processing.reviewBusy ||
+                                        (!isProgramCheck && !target) || !processing.optionalChecksReady || processing.reviewBusy ||
                                         checkIsRunning || optionalCheckIsRunning
                                       }
                                       onClick={() => void processing.runOptionalRuleCheck(code, target)}
                                     >
                                       {launch?.status === "submitting" ? "Запускаем проверку…"
                                         : running ? "Проверка выполняется…"
+                                        : isProgramCheck ? "Проверить программу"
                                         : isRpdCheck ? "Проверить выбранную РПД" : "Проверить выбранную компетенцию"}
                                     </button>
                                 </div>

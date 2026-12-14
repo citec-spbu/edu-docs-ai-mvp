@@ -21,6 +21,7 @@ if __package__:
     from .semantic_rpd import evaluate_rpd_alignment
     from .semantic_theory_practice import evaluate_theory_practice
     from .semantic_coverage import CoverageDocument, evaluate_competency_coverage
+    from .semantic_duplication import evaluate_topic_duplication
 else:  # Поддерживаем и прямой запуск validator.py.
     from indicator_formulations import IndicatorDocument, evaluate_indicator_formulations
     from text_normalization import (
@@ -31,6 +32,7 @@ else:  # Поддерживаем и прямой запуск validator.py.
     from semantic_rpd import evaluate_rpd_alignment
     from semantic_theory_practice import evaluate_theory_practice
     from semantic_coverage import CoverageDocument, evaluate_competency_coverage
+    from semantic_duplication import evaluate_topic_duplication
 
 try:
     import yaml
@@ -87,6 +89,8 @@ class RuleResult:
     findings: list[Finding] = field(default_factory=list)
     # R-09: краткое резюме по каждой компетенции (code/status/reason) для интерфейса.
     summaries: list[dict] = field(default_factory=list)
+    # Развёрнутая сводка результата правила; заменяет общий текст в интерфейсе.
+    reason: str | None = None
 
 
 @dataclass
@@ -946,6 +950,72 @@ def _semester_workload_totals(rule: Mapping[str, Any], docs: Sequence[Document])
                      "explanation": explanation, "source_refs": refs}))
     return _result(rule, checks, findings)
 
+
+def _semantic_topic_duplication(
+    rule: Mapping[str, Any],
+    docs: Sequence[Document],
+    semantic_evaluator: SemanticEvaluator | None = None,
+) -> RuleResult:
+    """R-19 сравнивает дисциплины всей программы: единица проверки — пара."""
+    inputs = rule["inputs"]
+    entries = []
+    for doc in docs:
+        if doc.role != "rpd":
+            continue
+        entries.append({
+            "label": doc.label,
+            "disciplines": list(_records(doc, inputs["disciplines_path"])),
+            "course_content": list(_records(doc, inputs["course_content_path"])),
+        })
+    merged = {**rule.get("llm", {}), **inputs.get("limits", {})}
+    checks, findings, summary = evaluate_topic_duplication(
+        documents=entries,
+        llm_config=merged,
+        evaluator=semantic_evaluator,
+    )
+    result = _result(rule, checks, [Finding(**item) for item in findings])
+    result.reason = _topic_duplication_summary(checks, summary, findings)
+    return result
+
+
+def _topic_duplication_summary(
+    checks: int, summary: Mapping[str, Any], findings: Sequence[Finding],
+) -> str:
+    """Человекочитаемая сводка прогона R-19 для карточки проверки."""
+    documents = summary.get("documents", 0)
+    threshold = summary.get("threshold")
+    pairs = summary.get("pairs", [])
+    verdicts = dict(summary.get("verdicts", {}))
+    pair_names = [f"«{pair.get('a', '?')}» ↔ «{pair.get('b', '?')}»" for pair in pairs[:3]]
+    if not pairs:
+        return (
+            f"Сопоставление тем по {documents} РПД не нашло пар дисциплин с пересечением "
+            f"тем не ниже {threshold}: сравнивать нечего. Порог задаётся параметром "
+            "topic_overlap_threshold."
+        )
+    checked = f"Сравнено {checks} пар самых похожих дисциплин из {documents} РПД"
+    tail = ""
+    duplicates = verdicts.get("duplicate", 0)
+    unclassified = verdicts.get("unclassified", 0)
+    if duplicates:
+        tail = f"обнаружено {duplicates} возможных дублей — см. замечания"
+        if unclassified:
+            tail += f", {unclassified} ответов модели не распознаны"
+        return f"{checked}: {', '.join(pair_names)}. По итогам {tail}."
+    if not summary.get("model_checked"):
+        return (
+            f"{checked}, но модель недоступна с первой пары — вердиктов нет, "
+            "проверку стоит повторить."
+        )
+    graded = sum(verdicts.values())
+    tail = (
+        f"модель признала все {graded} пар углублением или пререквизитами "
+        "(связанными курсами), а не повторным преподаванием тем"
+        if graded else "вердиктов модели не получено"
+    )
+    if unclassified:
+        tail += f"; {unclassified} ответов модели не распознаны и отмечены карточками"
+    return f"{checked}: {', '.join(pair_names)}. По итогам {tail}."
 
 def _curriculum_context(row: Mapping[str, Any]) -> tuple[str, ...]:
     ref = row.get("source_ref")
@@ -1953,12 +2023,14 @@ HANDLERS = {
     "unique_by_fields": _unique,
     "semantic_rpd_alignment": _semantic_rpd_alignment,
     "semantic_theory_practice": _semantic_theory_practice,
+    "semantic_topic_duplication": _semantic_topic_duplication,
     "indicator_formulation_consistency": _indicator_formulation_consistency,
 }
 SEMANTIC_RULE_TYPES = {
     "semantic_rpd_alignment",
     "semantic_theory_practice",
     "competency_coverage",
+    "semantic_topic_duplication",
 }
 
 

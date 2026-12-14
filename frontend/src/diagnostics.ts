@@ -38,6 +38,7 @@ export function ruleDisplayLabel(ruleCode: string): string {
     case "R-16": return "Перегруз семестра";
     case "R-17": return "Порядок теории и практики";
     case "R-11": return "Результаты обучения и содержание дисциплин";
+    case "R-19": return "Дублирование тем";
     case "Парсер": return "Разбор документов";
     default: return "Проверка документов";
   }

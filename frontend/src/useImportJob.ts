@@ -782,7 +782,7 @@ export function useImportJob() {
         timers.set(ruleCode, setTimeout(() => void poll(ruleCode, jobId), 3000));
       }
     };
-    for (const ruleCode of ["R-09", "R-11", "R-17"] as const) {
+    for (const ruleCode of ["R-09", "R-11", "R-17", "R-19"] as const) {
       const jobId = session.optionalRuleCheckJobIds[ruleCode];
       if (jobId) void poll(ruleCode, jobId);
     }
@@ -1177,6 +1177,7 @@ export function useImportJob() {
   async function runOptionalRuleCheck(ruleCode: OptionalRuleCode, target: string) {
     const current = sessionRef.current;
     const currentDetails = reviewDetails;
+    const programWide = ruleCode === "R-19";
     const anotherCheckRunning = Object.values(optionalRuleChecks).some(
       (check) => check && ["pending", "processing"].includes(check.status),
     );
@@ -1184,7 +1185,7 @@ export function useImportJob() {
       checkJob && ["pending", "processing"].includes(checkJob.status),
     );
     if (
-      !target || !optionalChecksReady || reviewBusyRef.current || anotherCheckRunning || standardCheckRunning ||
+      (!target && !programWide) || !optionalChecksReady || reviewBusyRef.current || anotherCheckRunning || standardCheckRunning ||
       !current.programId || !current.reviewId || !current.versionId ||
       !currentDetails || currentDetails.version.id !== current.versionId ||
       currentDetails.version.snapshot.review?.review_id !== current.reviewId ||
@@ -1204,7 +1205,7 @@ export function useImportJob() {
           body: JSON.stringify({
             version_id: current.versionId,
             rule_codes: [ruleCode],
-            ...(ruleCode !== "R-09" ? { document_ids: [target] } : { competency_code: target }),
+            ...(programWide ? {} : ruleCode !== "R-09" ? { document_ids: [target] } : { competency_code: target }),
           }),
         },
       );
