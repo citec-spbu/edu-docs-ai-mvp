@@ -376,7 +376,7 @@ rules:
       disciplines_path: "$.disciplines[*]"
       course_content_path: "$.course_content[*]"
       limits:
-        topic_overlap_threshold: 0.25
+        topic_overlap_threshold: 0.12
         max_pairs_per_program: 30
         max_topics_per_side: 40
     llm:
