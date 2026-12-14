@@ -573,6 +573,12 @@ def _valid_load(value: Any) -> bool:
 
 
 _ROLE_LABELS = {"rpd": "РПД", "rpp": "РПП"}
+_FIELD_LABELS = {"credit_units": "ЗЕТ", "hours_total": "ак. ч."}
+
+
+def _field_label(field_name):
+    """Человекочитаемая единица поля нагрузки вместо имени в JSON."""
+    return _FIELD_LABELS.get(field_name, field_name)
 
 
 def _workload_explanation(name, semester, field_name, lhs, rhs, role, load_row):
@@ -582,7 +588,7 @@ def _workload_explanation(name, semester, field_name, lhs, rhs, role, load_row):
     difference = abs(lhs - rhs) if numeric else None
     parts = [
         f"Учебный план (строка семестра {semester}) отводит дисциплине «{name}» "
-        f"{lhs} {'ч' if field_name == 'hours_total' else field_name}, "
+        f"{lhs} {_field_label(field_name)}, "
         f"а {role_label} — {rhs}."
     ]
     if difference is not None:
@@ -709,7 +715,9 @@ def _compare_workload(rule: Mapping[str, Any], docs: Sequence[Document],
                         "needs_review", f"«{name}», семестр {semester}: недостаточно данных нагрузки.", evidence))
                 elif lhs != rhs:
                     findings.append(Finding("curriculum_hours_mismatch" if field_name == "hours_total" else "value_mismatch",
-                        "failed", f"«{name}», семестр {semester}: УП {lhs}, {doc.role.upper()} {rhs} ({field_name}).",
+                        "failed", f"«{name}», семестр {semester}: в учебном плане {lhs} "
+                        f"{_field_label(field_name)}, а в {doc.role.upper()} — {rhs} "
+                        f"{_field_label(field_name)}; значения различаются.",
                         {**evidence, "left_value": lhs, "right_value": rhs,
                          "explanation": _workload_explanation(
                              name, semester, field_name, lhs, rhs, doc.role, load_row)}))
