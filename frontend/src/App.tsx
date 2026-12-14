@@ -71,6 +71,11 @@ const optionalRuleOptions: Array<{ code: OptionalRuleCode; title: string; descri
     description: "Сравнивает результаты обучения с темами и оценочными средствами одной РПД.",
   },
   {
+    code: "R-17",
+    title: "Порядок теории и практики",
+    description: "Проверяет наличие необходимой теории и её порядок относительно практических занятий одной РПД.",
+  },
+  {
     code: "R-19",
     title: "Дублирование тем",
     description: "Ищет одни и те же темы в разных дисциплинах программы.",
@@ -1089,6 +1094,7 @@ function App() {
   const [findingFilter, setFindingFilter] = useState<FindingFilter>("all");
   const [findingStatusFilter, setFindingStatusFilter] = useState<FindingStatusFilter>("all");
   const [rpdDocumentId, setRpdDocumentId] = useState("");
+  const [theoryRpdDocumentId, setTheoryRpdDocumentId] = useState("");
   const [coverageCompetencyCode, setCoverageCompetencyCode] = useState("");
   const [acceptedWarningIds, setAcceptedWarningIds] = useState<string[]>([]);
   const [levelAutoNotice, setLevelAutoNotice] = useState<string | null>(null);
@@ -1180,7 +1186,7 @@ function App() {
   const currentCheckReport = checkMatchesCurrentVersion ? processing.checkJob?.report ?? null : null;
   // Список правил показывается только на этапе ответов (до сборки графа).
   // После сборки графа правила со страницы исчезают: остаются статус проверки
-  // и блок ручных проверок R-09/R-11.
+  // и блок ручных проверок R-09/R-11/R-17.
   const displayedCoverage = graphReady ? [] : prepareReport?.coverage ?? [];
   const displayedValidationIssueCount = groupDiagnostics(
     (currentCheckReport?.issues ?? (graphReady ? [] : prepareReport?.issues ?? []))
@@ -2029,7 +2035,7 @@ function App() {
                           {optionalRuleOptions.map(({ code, title, description }) => {
                             const targets = processing.reviewDetails?.manual_check_targets;
                             const isProgramCheck = code === "R-19";
-                            const isRpdCheck = code === "R-11";
+                            const isRpdCheck = code !== "R-09" && !isProgramCheck;
                             const options = isRpdCheck
                               ? (targets?.rpd ?? []).map((doc) => ({
                                   value: doc.document_id,
@@ -2041,9 +2047,9 @@ function App() {
                                     ? `${competency.code} — ${competency.formulation}`
                                     : competency.code,
                                 }));
-                            const selected = isRpdCheck ? rpdDocumentId : coverageCompetencyCode;
+                            const selected = code === "R-17" ? theoryRpdDocumentId : isRpdCheck ? rpdDocumentId : coverageCompetencyCode;
                             const target = options.some((option) => option.value === selected) ? selected : "";
-                            const chooseTarget = isRpdCheck ? setRpdDocumentId : setCoverageCompetencyCode;
+                            const chooseTarget = code === "R-17" ? setTheoryRpdDocumentId : isRpdCheck ? setRpdDocumentId : setCoverageCompetencyCode;
                             const previous = processing.optionalRuleChecks[code];
                             const previousTarget = isRpdCheck ? previous?.document_ids?.[0] : previous?.competency_code;
                             const launch = processing.optionalRuleLaunch?.ruleCode === code

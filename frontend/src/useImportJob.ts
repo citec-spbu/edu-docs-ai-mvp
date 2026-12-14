@@ -782,7 +782,7 @@ export function useImportJob() {
         timers.set(ruleCode, setTimeout(() => void poll(ruleCode, jobId), 3000));
       }
     };
-    for (const ruleCode of ["R-09", "R-11", "R-19"] as const) {
+    for (const ruleCode of ["R-09", "R-11", "R-17", "R-19"] as const) {
       const jobId = session.optionalRuleCheckJobIds[ruleCode];
       if (jobId) void poll(ruleCode, jobId);
     }

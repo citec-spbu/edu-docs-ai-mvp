@@ -23,11 +23,11 @@ def test_hours_mismatch_explains_plan_and_document_numbers():
 def test_non_hours_and_unknown_kinds():
     explanation = _workload_explanation("Дисциплина", 3, "credit_units", 4, 3, "rpp", {})
 
-    assert "4 credit_units" in explanation and "Расхождение: 1" in explanation
+    assert "4 ЗЕТ" in explanation and "Расхождение: 1" in explanation
     plain = _workload_explanation(
         "Дисциплина", 3, "hours_total", 144, 72, "rpd", {"чужое": "текст"}
     )
-    assert "72" in plain
+    assert "144 ак. ч." in plain and "72" in plain
 
 
 def test_r04_credit_hours_and_r05_title_explanations():
@@ -115,3 +115,28 @@ def test_r11_humanizer_resolves_ranges_and_cyrillic_codes():
     # Длинное перечисление обрезается с честным счётчиком.
     assert "всего 9" in humanized
     assert "«Контрольные работы» — индикатор ПКА-1.1" in humanized
+
+
+def test_mismatch_message_names_documents_and_units():
+    """Заголовок замечания читается без знания имён JSON-полей."""
+    from worker.validation.validator import _compare_workload, load_rules
+
+    rule = next(r for r in load_rules()["rules"] if r["id"] == "R-05")
+    curriculum = Document(
+        data={"meta": {"doc_type": "curriculum", "file_name": "УП.docx",
+                       "program_id": "p1"},
+              "curriculum_items": [{"discipline_name": "Интернет вещей", "semester": 7,
+                                    "credit_units": 4}]},
+        label="УП.docx", document_id="up")
+    rpd = Document(
+        data={"meta": {"doc_type": "rpd", "file_name": "ИВ.docx", "program_id": "p1"},
+              "disciplines": [{"name": "Интернет вещей", "semesters": [7]}],
+              "semester_workload": [{"semester": 7, "credit_units": 3,
+                                     "hours_by_kind": {"лекции": 108}}]},
+        label="ИВ.docx", document_id="rpd")
+    result = _compare_workload(rule, [curriculum, rpd], "credit_units", {"rpd"})
+    mismatch, = [f for f in result.findings if f.code == "value_mismatch"]
+    assert mismatch.message == (
+        "«Интернет вещей», семестр 7: в учебном плане 4 ЗЕТ, а в RPD — 3 ЗЕТ; "
+        "значения различаются."
+    )

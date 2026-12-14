@@ -159,6 +159,7 @@ def validation_implementation_revision():
         worker / "semantic_llm.py",
         worker / "indicator_formulations.py",
         worker / "semantic_rpd.py",
+        worker / "semantic_theory_practice.py",
         worker / "text_normalization.py",
     ]
     return digest(
