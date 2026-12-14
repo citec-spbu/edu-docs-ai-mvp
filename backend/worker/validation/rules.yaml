@@ -230,7 +230,7 @@ rules:
 
   - id: "R-17"
     phases: ["graph_validation"]
-    name: "Теория до практики"
+    name: "Порядок теории и практики"
     type: "semantic_theory_practice"
     status: "ready"
     run_mode: "manual"

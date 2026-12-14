@@ -72,7 +72,7 @@ const optionalRuleOptions: Array<{ code: OptionalRuleCode; title: string; descri
   },
   {
     code: "R-17",
-    title: "Теория до практики",
+    title: "Порядок теории и практики",
     description: "Проверяет наличие необходимой теории и её порядок относительно практических занятий одной РПД.",
   },
 ];
