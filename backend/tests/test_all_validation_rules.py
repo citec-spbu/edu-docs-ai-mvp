@@ -48,13 +48,15 @@ def test_backend_runs_only_active_rules_on_real_documents(monkeypatch):
         and rule.get("run_mode", "automatic") == "automatic"
     }
     assert set(coverage) == all_rules
-    assert len(coverage) == 13
+    assert len(coverage) == 14
     assert coverage["R-03"]["status"] == "passed"
     assert coverage["R-03-RPP"]["status"] == "passed"
     assert coverage["R-05"]["status"] == "passed"
     assert coverage["R-05-title"]["status"] == "passed"
     assert coverage["R-06"]["status"] == "passed"
     assert coverage["R-02"]["status"] == "passed"
+    assert coverage["R-16"]["status"] == "failed"
+    assert coverage["R-16"]["checks"] == 8
     assert all(issue["rule_code"] in all_rules for issue in result["issues"])
     assert result["ruleset"]["required_rules"] == [
         "R-01-graph", "R-08-local-reference", "R-04",
