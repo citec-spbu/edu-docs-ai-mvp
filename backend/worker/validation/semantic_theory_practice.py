@@ -113,10 +113,27 @@ def evaluate_theory_practice(
     *, document_label: str, course_content: Sequence[Mapping[str, Any]],
     llm_config: Mapping[str, Any], evaluator: SemanticEvaluator | None = None,
     disciplines: Sequence[Mapping[str, Any]] = (),
-) -> tuple[int, list[dict[str, Any]]]:
+) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
+    """Вернуть число практических занятий, находки и сводку для интерфейса.
+
+    Сводка описывает, что именно проверялось (сколько лекций и практик,
+    виды занятий), как модель оценила каждую практику и были ли ограничения
+    (неопределимая хронология, лимит запросов, недоступность модели).
+    """
     findings = []
     items = []
     counts = Counter()
+    summary: dict[str, Any] = {
+        "document": document_label,
+        "lectures": 0,
+        "practices": 0,
+        "practice_kinds": [],
+        "grouped_chronology": False,
+        "verdicts": {"covered": 0, "covered_self_sufficient": 0,
+                     "missing": 0, "unclear": 0, "later": 0},
+        "model_available": True,
+        "request_budget_exceeded": False,
+    }
     for row in course_content:
         kind = _activity(row.get('activity'))
         ref = _source_ref(row) or {}
@@ -134,6 +151,9 @@ def evaluate_theory_practice(
     theory = {i['id']: i for i in items if i['kind'] == 'theory' and i['topic']}
     incomplete_theory = any(i["kind"] == "theory" and not i["topic"] for i in items)
     practices = [i for i in items if i['kind'] == 'practice']
+    summary["lectures"] = len(theory)
+    summary["practices"] = len(practices)
+    summary["practice_kinds"] = sorted({i['activity'] for i in practices if i['activity']})
 
     def finding(code, message, practice=None, required=(), **extra):
         evidence_items = ([practice] if practice else []) + list(required)
@@ -146,14 +166,15 @@ def evaluate_theory_practice(
 
     if not course_content:
         finding('unclear', f'В {document_label} не извлечены занятия раздела 2; проверка невозможна.')
-        return 1, findings
+        return 1, findings, summary
     if not practices:
-        return 0, findings
+        return 0, findings, summary
     if len(disciplines) > 1:
         finding('unclear', f'В {document_label} несколько дисциплин: привязка занятий неоднозначна.', required=items)
-        return len(practices), findings
+        return len(practices), findings, summary
 
     grouped = _grouped_tables(items)
+    summary["grouped_chronology"] = bool(grouped)
     if grouped:
         affected = [i for i in items if i['position'] is not None and i['position'][:2] in grouped]
         finding('unclear', 'Хронология неопределима: таблица раздела 2 сгруппирована по видам занятий; порядок внутри этих блоков не проверяется.', required=affected, reason='chronology_grouped')
@@ -197,6 +218,7 @@ def evaluate_theory_practice(
                 raise ValueError('invalid results')
         except Exception:
             # Never include raw provider errors (potential credentials).
+            summary["model_available"] = False
             for practice in batch:
                 finding('unclear', f'Не удалось выполнить смысловую проверку занятия «{practice["topic"]}».', practice, reason='model_unavailable')
             continue
@@ -221,6 +243,9 @@ def evaluate_theory_practice(
             required = [theory[i] for i in ids]
             topic = describe(practice)
             names = '; '.join(describe(i) for i in required)
+            summary["verdicts"][coverage] = summary["verdicts"].get(coverage, 0) + 1
+            if coverage == 'covered' and not required:
+                summary["verdicts"]["covered_self_sufficient"] += 1
             if coverage == 'missing' and incomplete_theory:
                 finding('unclear', f'Для занятия {topic} нельзя подтвердить отсутствие теории: часть названий лекций не извлечена.', practice, required, coverage=coverage, reason='incomplete_theory')
             elif coverage == 'missing':
@@ -240,10 +265,12 @@ def evaluate_theory_practice(
                     elif comparison is None:
                         unknown.append(item)
                 if later:
+                    summary["verdicts"]["later"] += 1
                     finding('theory_later', f'Для занятия {topic} необходимые темы расположены дальше по документу: ' + '; '.join(describe(i) for i in later) + '.' + (' Порядок других необходимых тем неясен.' if unknown else ''), practice, required, coverage=coverage, later_theory_ids=[i['id'] for i in later])
                 elif unknown:
                     finding('unclear', f'Для занятия {topic} невозможно определить порядок необходимых тем по координатам раздела 2: {names}.', practice, required, coverage=coverage, reason='chronology_unknown')
     omitted = valid_practices[size * limit:]
     if omitted:
+        summary["request_budget_exceeded"] = True
         finding('unclear', f'Лимит запросов исчерпан: {len(omitted)} практических занятий не проверено.', required=omitted, reason='request_budget', unreviewed_practice_ids=[i['id'] for i in omitted])
-    return len(practices), findings
+    return len(practices), findings, summary

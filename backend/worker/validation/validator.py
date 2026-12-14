@@ -556,10 +556,11 @@ def _semantic_rpd_alignment(
 def _semantic_theory_practice(rule, docs, semantic_evaluator=None, document_ids=None):
     selected = {str(value) for value in (document_ids or [])}
     checks, findings = 0, []
+    summaries = []
     for doc in docs:
         if doc.role != "rpd" or str(doc.document_id) not in selected:
             continue
-        count, rows = evaluate_theory_practice(
+        count, rows, summary = evaluate_theory_practice(
             document_label=doc.label,
             course_content=_records(doc, rule["inputs"]["course_content_path"]),
             disciplines=_records(doc, "$.disciplines[*]"),
@@ -567,7 +568,63 @@ def _semantic_theory_practice(rule, docs, semantic_evaluator=None, document_ids=
         )
         checks += count
         findings.extend(Finding(**row) for row in rows)
-    return _result(rule, checks, findings)
+        summaries.append(summary)
+    result = _result(rule, checks, findings)
+    result.reason = _theory_practice_summary(summaries)
+    return result
+
+
+def _theory_practice_summary(summaries: Sequence[Mapping[str, Any]]) -> str:
+    """Человекочитаемая сводка прогона R-17 для карточки проверки."""
+    if not summaries:
+        return ""
+    summary = summaries[0]
+    document = summary.get("document", "")
+    practices = summary.get("practices", 0)
+    if practices == 0:
+        lectures = summary.get("lectures", 0)
+        return (
+            f"В «{document}» нет практических, лабораторных или семинарных занятий "
+            f"(лекций: {lectures}; самостоятельная работа правилом не проверяется) — "
+            "проверять нечего."
+        )
+    verdicts = dict(summary.get("verdicts", {}))
+    later = verdicts.get("later", 0)
+    missing = verdicts.get("missing", 0)
+    unclear = verdicts.get("unclear", 0)
+    covered = verdicts.get("covered", 0) - later
+    self_sufficient = verdicts.get("covered_self_sufficient", 0)
+    head = (
+        f"Проверено {practices} практических занятий в «{document}» "
+        f"(лекций: {summary.get('lectures', 0)})"
+    )
+    if not summary.get("model_available", True):
+        return (
+            f"{head}, но модель недоступна — смысловая оценка не выполнена; "
+            "проверку стоит повторить."
+        )
+    parts = []
+    if covered > 0:
+        parts.append(f"{covered} с необходимой теорией раньше по документу")
+    if self_sufficient > 0:
+        parts.append(f"{self_sufficient} самодостаточных (теория внутри занятия)")
+    if later:
+        parts.append(f"{later} с теорией позже по документу")
+    if missing:
+        parts.append(f"{missing} без необходимой теории")
+    if unclear:
+        parts.append(f"{unclear} неоднозначных")
+    notes = []
+    if summary.get("grouped_chronology"):
+        notes.append(
+            "часть таблиц сгруппирована по видам занятий — их порядок не оценивался"
+        )
+    if summary.get("request_budget_exceeded"):
+        notes.append("лимит запросов исчерпан, часть занятий не проверена")
+    text = f"{head}: " + ", ".join(parts) + "."
+    if notes:
+        text += " Ограничения: " + "; ".join(notes) + "."
+    return text
 
 
 def _valid_load(value: Any) -> bool:
