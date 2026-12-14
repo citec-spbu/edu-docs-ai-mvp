@@ -251,7 +251,7 @@ def test_handler_reason_explains_what_was_checked():
                                              'required_theory_ids': ['T001'],
                                              'coverage': 'covered'}]})
     result, = report.results
-    assert 'Проверено 1 практических занятий в «RPD.docx»' in result.reason
+    assert 'Проверено 1 практическое занятие в «RPD.docx»' in result.reason
     assert 'с необходимой теорией раньше по документу' in result.reason
 
 
@@ -266,3 +266,30 @@ def test_handler_reason_explains_no_practices():
     result, = report.results
     assert result.status == 'skipped'
     assert 'нет практических' in result.reason and 'проверять нечего' in result.reason
+
+
+def test_handler_reason_starts_with_model_summary():
+    docs = [Document({'meta': {'doc_type': 'rpd', 'file_name': 'RPD.docx'},
+                      'disciplines': [{'name': 'Дис'}],
+                      'course_content': [lecture('Основа', 2), practice('Задачи', 4)]}, 'RPD.docx', 'doc-1')]
+    config = load_rules()
+    config['rules'] = [rule for rule in config['rules'] if rule['id'] == 'R-17']
+    report = run_validation(docs, config, phase='graph_validation', rule_codes=['R-17'],
+                            document_ids=['doc-1'],
+                            semantic_evaluator=lambda p, c: {
+                                'results': [{'practice_id': 'P001',
+                                             'required_theory_ids': ['T001'],
+                                             'coverage': 'covered'}],
+                                'summary': 'Семинар по задачам опирается на вводную лекцию об основах'})
+    result, = report.results
+    assert result.reason.startswith('Семинар по задачам опирается на вводную лекцию об основах.')
+    assert 'порядок теории и практики не нарушен' in result.reason
+
+
+def test_model_summary_is_optional_and_normalized():
+    rows = [lecture('Основа', 2), practice('Задачи', 4)]
+    count, findings, summary = evaluate(rows, lambda p, c: {
+        'results': [{'practice_id': 'P001', 'required_theory_ids': ['T001'], 'coverage': 'covered'}],
+        'summary': '  Короткое   резюме без точки'})
+    assert (count, findings) == (1, [])
+    assert summary['model_summary'] == 'Короткое резюме без точки'

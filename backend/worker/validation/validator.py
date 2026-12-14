@@ -594,15 +594,21 @@ def _theory_practice_summary(summaries: Sequence[Mapping[str, Any]]) -> str:
     unclear = verdicts.get("unclear", 0)
     covered = verdicts.get("covered", 0) - later
     self_sufficient = verdicts.get("covered_self_sufficient", 0)
+    model_summary = str(summary.get("model_summary") or "").strip()
+    if model_summary and model_summary[-1] not in ".!?":
+        model_summary += "."
     head = (
-        f"Проверено {practices} практических занятий в «{document}» "
-        f"(лекций: {summary.get('lectures', 0)})"
+        f"Проверено {_practices_phrase(practices)} в «{document}» "
+        f"(в курсе {_lectures_phrase(summary.get('lectures', 0))})"
     )
     if not summary.get("model_available", True):
         return (
             f"{head}, но модель недоступна — смысловая оценка не выполнена; "
             "проверку стоит повторить."
         )
+    problems = later + missing + unclear
+    if not problems and model_summary:
+        return f"{model_summary} {head}: порядок теории и практики не нарушен."
     parts = []
     if covered > 0:
         parts.append(f"{covered} с необходимой теорией раньше по документу")
@@ -621,10 +627,27 @@ def _theory_practice_summary(summaries: Sequence[Mapping[str, Any]]) -> str:
         )
     if summary.get("request_budget_exceeded"):
         notes.append("лимит запросов исчерпан, часть занятий не проверена")
-    text = f"{head}: " + ", ".join(parts) + "."
+    text = (f"{model_summary} " if model_summary else "") + f"{head}: " + ", ".join(parts) + "."
     if notes:
         text += " Ограничения: " + "; ".join(notes) + "."
     return text
+
+
+def _practices_phrase(number: int) -> str:
+    """Число с правильной формой: 1 практическое занятие, 3 практических занятия…"""
+    if number % 10 == 1 and number % 100 != 11:
+        return f"{number} практическое занятие"
+    if 2 <= number % 10 <= 4 and not 12 <= number % 100 <= 14:
+        return f"{number} практических занятия"
+    return f"{number} практических занятий"
+
+
+def _lectures_phrase(number: int) -> str:
+    if number % 10 == 1 and number % 100 != 11:
+        return f"{number} лекция"
+    if 2 <= number % 10 <= 4 and not 12 <= number % 100 <= 14:
+        return f"{number} лекции"
+    return f"{number} лекций"
 
 
 def _valid_load(value: Any) -> bool:
