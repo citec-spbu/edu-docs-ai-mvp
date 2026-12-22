@@ -64,7 +64,7 @@ def test_same_code_is_grouped_once_across_all_documents():
         doc('rpd', 'a.json', 'Текст А'),
         doc('rpp', 'b.json', 'Текст Б'),
         doc('ckmv', 'c.json', 'Текст В'),
-    ], RULE, phase='graph_validation').results[0]
+    ], RULE, phase='document_reconciliation').results[0]
 
     assert result.checks == 1
     assert len(result.findings) == 1

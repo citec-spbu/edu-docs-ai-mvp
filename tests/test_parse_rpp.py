@@ -151,7 +151,7 @@ class TestRppParser(unittest.TestCase):
         output = self.original
         self.assertEqual(output.meta.doc_type, "RPP")
         self.assertEqual(output.meta.schema_version, 2)
-        self.assertEqual(output.meta.parser_config, "rpp_docx_v6")
+        self.assertEqual(output.meta.parser_config, "rpp_docx_v7")
         practice = output.disciplines[0]
         self.assertEqual((practice.credit_units, practice.hours_total), (18, 648))
         self.assertEqual(practice.semesters, [2, 3, 4, 5])
@@ -207,8 +207,8 @@ class TestRppParser(unittest.TestCase):
         self.assertIsNotNone(reference.paragraph_index)
         self.assertEqual(RPPOutput.model_validate_json(output.model_dump_json()), output)
         self.assertTrue(output.competencies)
-        self.assertTrue(any(
-            "отсылает к УП" in issue.message
+        self.assertFalse(any(
+            issue.category == "manual_review" and issue.source_ref == reference
             for issue in output.parse_issues
         ))
 
