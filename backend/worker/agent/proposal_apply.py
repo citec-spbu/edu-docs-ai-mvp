@@ -27,6 +27,8 @@ from app.curriculum_workload import (
     HOURS_COMPONENT_PREFIX,
     HOURS_TOTAL_PATH,
     WORKLOAD_ENTITY_KINDS,
+    rpd_semester_hours,
+    rpd_workload_rows,
     with_editable_workload,
 )
 from app.domain import SnapshotV2
@@ -90,6 +92,8 @@ def prepare_rpd_workload_alignment(snapshot, program_id, request, read_document)
         return cached_documents[document_id]
 
     hydrated = with_editable_workload(snapshot, program_id, target_ids, read_source)
+    source_refs = {ref.id: ref for ref in hydrated.source_refs}
+    rows_by_document = {}
     changes = []
     for item in targets:
         current_total = item.attributes.get("hours_total")
@@ -109,6 +113,17 @@ def prepare_rpd_workload_alignment(snapshot, program_id, request, read_document)
             and not link.observed_value.get("workload_mirror")
         ]
         if fields:
+            # У импортированных ячеек «Итого» могут отсутствовать часы семестра.
+            # Для всех профилей одного РПД разбираем оригинал только один раз.
+            semester = {}
+            if len(semesters) == 1 and any(
+                "semester_hours" not in field.observed_value for field in fields
+            ):
+                ref = source_refs[fields[0].source_ref_id]
+                if ref.document_id not in rows_by_document:
+                    source = read_source(program_id, ref.document_id)
+                    rows_by_document[ref.document_id] = rpd_workload_rows(source)
+                semester = rpd_semester_hours(item, ref, rows_by_document[ref.document_id])
             current = {
                 link.field_path: read_attribute(hydrated, "entity", item.id, link.field_path)
                 for link in fields
@@ -117,7 +132,12 @@ def prepare_rpd_workload_alignment(snapshot, program_id, request, read_document)
                 link.field_path: (
                     current[link.field_path]
                     if current[link.field_path] != link.observed_value["value"]
-                    else link.observed_value.get("semester_hours")
+                    else link.observed_value.get(
+                        "semester_hours",
+                        semester.get(
+                            _unescape(link.field_path.removeprefix(HOURS_COMPONENT_PREFIX))
+                        ),
+                    )
                 )
                 for link in fields
             }
