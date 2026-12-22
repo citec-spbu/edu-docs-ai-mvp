@@ -172,6 +172,31 @@ docker compose up --build -d
 необходимости, `VALIDATION_LLM_API_BASE`.
 [Настройка и обновление бэкенда](backend/README.md)
 
+## Автоматические тесты
+
+[GitHub Actions](.github/workflows/tests.yml) запускает три независимые проверки
+при каждом push, при открытии и обновлении pull request и вручную через Run workflow.
+Для локального запуска из корня проекта нужны Python 3.12 в виртуальном окружении
+и Node.js 24. В отдельном окне PowerShell выполните команды:
+
+```powershell
+python -m pip install -r backend/requirements.txt -r backend/requirements-validation-llm.txt -r backend/requirements-dev.txt
+$env:POSTGRES_PASSWORD = "test-only"
+$env:PYTHONPATH = "$PWD\backend"
+$env:PYTHONUTF8 = "1"
+python -m pytest --rootdir=. -c backend/pyproject.toml -q -m "not integration" backend/tests
+python -m pytest --rootdir=. -c backend/pyproject.toml -q -m "not integration" tests
+node --experimental-strip-types --test "frontend/tests/*.test.mjs"
+```
+
+В `backend/tests/` проверяется серверная логика, в `tests/` — парсер, нормализация
+графа и валидация документов. Тесты из `frontend/tests/` используют встроенный
+тестовый модуль Node.js. Для них не требуется установка пакетов npm.
+
+CI не поднимает сервисы и не передаёт ключи моделей. Интеграционные проверки
+с PostgreSQL и Temporal и тесты с реальной моделью запускаются отдельно
+(см. [инструкции бэкенда](backend/README.md#проверка-и-диагностика)).
+
 ## Формат входного пакета
 
 Разложите документы по папкам внутри ZIP, как в примере. Имена файлов условные.
