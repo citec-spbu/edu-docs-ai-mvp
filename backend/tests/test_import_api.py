@@ -4,6 +4,7 @@ import io
 import os
 import time
 import zipfile
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -27,7 +28,8 @@ def test_import_is_persisted_and_duplicate_reuses_job():
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
         program = http.post("/api/v1/programs", json={"name": "Проверка импорта"}).json()
         path = f"/api/v1/programs/{program['id']}/imports"
-        content = package({"test.docx": b"artificial document for unavailable parser"})
+        original = Path(__file__).parents[2] / "tests/originals/Общая характеристика.docx"
+        content = package({"Характеристика/Общая характеристика.docx": original.read_bytes()})
         key = uuid4().hex
         response = http.post(
             path, files={"file": ("package.zip", content)}, headers={"Idempotency-Key": key}
@@ -53,8 +55,8 @@ def test_import_is_persisted_and_duplicate_reuses_job():
             time.sleep(0.5)
         assert state["status"] == "completed", state
         imported = http.get(path + "/" + job["id"] + "/result").json()
-        assert imported["documents"][0]["member_name"] == "test.docx"
-        assert imported["documents"][0]["parsed"]["meta"]["doc_type"] == "RPD"
+        assert imported["documents"][0]["member_name"] == f"Характеристика/{original.name}"
+        assert imported["documents"][0]["parsed"]["meta"]["doc_type"] == "CHARACTERISTIC"
         assert http.get(path + "/" + str(uuid4())).status_code == 404
 
 

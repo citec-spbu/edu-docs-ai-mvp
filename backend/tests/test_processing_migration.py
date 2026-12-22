@@ -58,11 +58,15 @@ def schema_definition(connection, schema):
     return json.dumps(result, sort_keys=True).replace(schema + ".", "")
 
 
-def test_initial_and_stage4_migrations_preserve_v1_and_match_latest_schema(tmp_path, monkeypatch):
+def test_initial_and_stage4_migrations_preserve_v1_and_match_legacy_schema(tmp_path, monkeypatch):
     path = ROOT / "versions" / "0001_initial_schema.py"
     assert path.exists(), "Нужна одна начальная миграция итоговой схемы"
     script = ScriptDirectory(str(ROOT))
-    assert [revision.revision for revision in script.walk_revisions()] == [
+    # У проекта должна быть одна конечная ревизия. Исторический участок
+    # проверяем отдельно, чтобы новые миграции не меняли его границы.
+    assert len(script.get_heads()) == 1
+    assert script.get_bases() == ["0001_initial_schema"]
+    assert [rev.revision for rev in script.walk_revisions(head="0008_pregraph_review")] == [
         "0008_pregraph_review",
         "0007_chat",
         "0006_versioned_graph",

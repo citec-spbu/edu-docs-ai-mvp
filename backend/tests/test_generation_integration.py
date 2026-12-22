@@ -14,13 +14,10 @@ from starlette.datastructures import UploadFile
 from test_generation_docx_patch import make_docx
 
 from app.domain import SnapshotV2
-from app.generation_activities import GenerationActivities
-from app.generation_repository import GenerationRepository
 from app.import_repository import ImportRepository
 from app.main import app
 from app.repository import Repository
 from app.storage import OriginalStorage
-from worker.generation import read_matrix_xlsx
 
 pytestmark = [
     pytest.mark.integration,
@@ -152,7 +149,7 @@ def test_unverified_confirmation_cannot_start_generation():
 @pytest.mark.skipif(
     os.getenv("GENERATION_REAL_DOC_TESTS") != "1", reason="Нужен тестовый Worker и оригиналы"
 )
-def test_real_archive_import_to_generated_zip_without_analysis():
+def test_real_archive_import_alone_cannot_authorize_generation():
     originals = Path(__file__).resolve().parents[2] / "tests" / "originals"
     members = {
         "РПД/РПД_матанализ1.docx": (originals / "РПД_матанализ1.docx").read_bytes(),
@@ -191,88 +188,10 @@ def test_real_archive_import_to_generated_zip_without_analysis():
             pytest.fail("Парсер не завершил обработку архива")
         assert len(imported["files"]) == 6
         assert all(item["status"] == "completed" for item in imported["files"]), imported
-        accepted = client.post(
+        rejected = client.post(
             root + "/generation",
             json={"import_job_id": import_id},
             headers={"Idempotency-Key": uuid4().hex},
         )
-        assert accepted.status_code == 202, accepted.text
-        assert accepted.json()["version_id"] is None
-        assert accepted.json()["import_job_id"] == import_id
-        job_id = accepted.json()["id"]
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            generated = client.get(root + f"/generation/{job_id}").json()
-            if generated["status"] in {"completed", "failed"}:
-                break
-            time.sleep(0.25)
-        else:
-            pytest.fail("Воркер не завершил генерацию реального архива")
-        assert generated["status"] == "completed", generated
-        downloaded = client.get(root + f"/generation/{job_id}/download")
-        assert downloaded.status_code == 200
-        with ZipFile(io.BytesIO(downloaded.content)) as archive:
-            for name, content in members.items():
-                if name.endswith(".docx"):
-                    assert archive.read(name.replace("/", "_")) == content
-            assert len(archive.namelist()) == 7
-            codes, rows = read_matrix_xlsx(archive.read("Матрица компетенций.xlsx"))
-            assert codes and rows
-
-
-@pytest.mark.skipif(
-    os.getenv("GENERATION_PIN_TESTS") != "1", reason="Нужна тестовая БД без запущенного Worker"
-)
-def test_generation_keeps_import_result_after_retry():
-    content = make_docx("<w:p><w:r><w:t>Алгебра</w:t></w:r></w:p>")
-    with TestClient(app):
-        repo = Repository(app.state.resources.postgres)
-        program = repo.create_program("Повтор импорта при генерации")
-        program_id = program["id"]
-        stored = OriginalStorage(1024 * 1024).save(
-            UploadFile(file=io.BytesIO(content), filename="Алгебра.docx")
-        )
-        imports = ImportRepository(app.state.resources.postgres)
-        import_id, _ = imports.create(
-            program_id, uuid4().hex, uuid4().hex, [("РПД/Алгебра.docx", stored, True)]
-        )
-        with app.state.resources.postgres.connection() as connection:
-            document_id = connection.execute(
-                "SELECT id FROM source_documents WHERE program_id=%s AND sha256=%s",
-                (program_id, stored["sha256"]),
-            ).fetchone()[0]
-            workflow_id = connection.execute(
-                "SELECT workflow_id FROM processing_jobs WHERE id=%s", (import_id,)
-            ).fetchone()[0]
-            snapshot = SnapshotV2.model_validate(
-                {
-                    "document_ids": [document_id],
-                    "entities": [
-                        {"id": uuid4(), "kind": "discipline", "attributes": {"name": "Алгебра"}},
-                        {"id": uuid4(), "kind": "competency", "attributes": {"code": "УК-1"}},
-                    ],
-                }
-            )
-        imports.file_finished(
-            import_id,
-            document_id,
-            1,
-            output={"meta": {"doc_type": "RPD", "file_hash": stored["sha256"]}},
-        )
-        imports.finish(import_id, 1, "partial", snapshot.model_dump(mode="json"), [])
-        generations = GenerationRepository(app.state.resources.postgres)
-        job_id = generations.create(program_id, None, import_id, uuid4().hex)
-        imports.retry(program_id, import_id, workflow_id)
-        with app.state.resources.postgres.connection() as connection:
-            assert (
-                connection.execute(
-                    "SELECT report ? 'snapshot' FROM processing_jobs WHERE id=%s", (import_id,)
-                ).fetchone()[0]
-                is False
-            )
-        assert (
-            GenerationActivities(app.state.resources.postgres).build({"job_id": str(job_id)})
-            == "completed"
-        )
-        with ZipFile(io.BytesIO(generations.package(program_id, job_id)["content"])) as archive:
-            assert archive.read("РПД_Алгебра.docx") == content
+        assert rejected.status_code == 409, rejected.text
+        assert "подтверждённой версии" in rejected.json()["detail"]

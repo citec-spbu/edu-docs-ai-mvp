@@ -10,8 +10,7 @@ from uuid import UUID, uuid4
 import httpx
 import psycopg
 import pytest
-from test_generation_docx_patch import _paragraph, make_docx
-from test_review_integration import choose, post, prepare, wait
+from test_review_integration import choose, original_docx_bytes, post, prepare, wait
 
 from app.config import get_settings
 
@@ -62,7 +61,7 @@ def test_chat_agent_model_failure_is_hidden_from_public_sse():
         root, _, review = prepare(
             http,
             "РПД/РПД_матанализ1.docx",
-            content=make_docx(_paragraph("Тестовая дисциплина: 108 часов")),
+            content=original_docx_bytes("Тестовая дисциплина: 108 часов"),
         )
         version, _ = choose(http, root, review)
         session = post(
@@ -98,7 +97,7 @@ def test_chat_agent_model_timeout_is_hidden_from_public_sse():
         root, _, review = prepare(
             http,
             "РПД/РПД_матанализ1.docx",
-            content=make_docx(_paragraph("Тестовая дисциплина: 108 часов")),
+            content=original_docx_bytes("Тестовая дисциплина: 108 часов"),
         )
         version, _ = choose(http, root, review)
         session = post(
@@ -133,7 +132,7 @@ def test_chat_message_idempotency_and_parallel_messages():
         root, _, review = prepare(
             http,
             "РПД/РПД_матанализ1.docx",
-            content=make_docx(_paragraph("Тестовая дисциплина: 108 часов")),
+            content=original_docx_bytes("Тестовая дисциплина: 108 часов"),
         )
         version, _ = choose(http, root, review)
         session = post(
@@ -183,7 +182,7 @@ def test_chat_agent_cannot_persist_foreign_source_reference():
         root, _, review = prepare(
             http,
             "РПД/РПД_матанализ1.docx",
-            content=make_docx(_paragraph("Тестовая дисциплина: 108 часов")),
+            content=original_docx_bytes("Тестовая дисциплина: 108 часов"),
         )
         version, _ = choose(http, root, review)
         session = post(
@@ -217,7 +216,7 @@ def test_chat_agent_cannot_persist_foreign_source_reference():
 
 def test_chat_agent_http_temporal_sources_proposal_accept_and_check():
     original_text = "Тестовая дисциплина: исходно 108 часов"
-    original = make_docx(_paragraph(original_text))
+    original = original_docx_bytes(original_text)
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
         root, _, review = prepare(
             http,
