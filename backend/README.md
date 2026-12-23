@@ -334,6 +334,7 @@ docker compose logs --tail 80 api worker temporal app-migrate
 
 ## Где искать детали
 
+- [Использование и настройка системы](../docs/documentation.md) — запуск, работа с программой и изменение компонентов.
 - `app/` — API, Worker, Workflow и работа с данными.
 - `contracts/` — модели документов и снимков.
 - `migrations/` — схема PostgreSQL и миграции.
