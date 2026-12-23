@@ -92,6 +92,23 @@ jobs:
             tests/test_processing_migration.py \
             tests/test_chat_findings_runtime.py::test_summary_store_filters_versions_jobs_and_resolved_rows_before_page
 
+  integration:
+    name: Backend / integration / ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [local, fixtures]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build test images
+        run: |
+          docker build --target test -t education-backend:ci backend
+          docker build -t education-frontend:ci frontend
+      - name: Run integration tests
+        run: bash .github/integration.sh "${{ matrix.mode }}"
+
   frontend:
     name: Node / frontend/tests
     runs-on: ubuntu-latest

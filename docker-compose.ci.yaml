@@ -1,0 +1,32 @@
+x-test: &test
+  image: ${CI_BACKEND_IMAGE:-education-backend:ci}
+  volumes:
+    - ./:/workspace:ro
+  restart: "no"
+
+services:
+  api:
+    <<: *test
+    ports: !reset []
+  worker: *test
+  app-migrate: *test
+  temporal-db-init: *test
+  frontend:
+    image: ${CI_FRONTEND_IMAGE:-education-frontend:ci}
+    ports: !reset []
+    restart: "no"
+    volumes:
+      - ./frontend/nginx.conf:/etc/nginx/templates/default.conf.template:ro
+  parser-fixture:
+    <<: *test
+    command: ["fastapi", "run", "tests/parser_fixture.py", "--host", "0.0.0.0", "--port", "8090"]
+  review-fixture:
+    <<: *test
+    command: ["fastapi", "run", "tests/review_fixture.py", "--host", "0.0.0.0", "--port", "8091"]
+  model-fixture:
+    <<: *test
+    command: ["fastapi", "run", "tests/chat_model_fixture.py", "--host", "0.0.0.0", "--port", "8092"]
+
+networks:
+  default:
+    internal: true
