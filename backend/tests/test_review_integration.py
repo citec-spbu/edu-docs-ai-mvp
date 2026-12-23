@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from test_generation_docx_patch import make_docx
+from docx import Document
 
 pytestmark = [
     pytest.mark.integration,
@@ -38,6 +38,15 @@ def post(http, path, body, status, key=None):
     return response.json()
 
 
+def original_docx_bytes(text):
+    """Полноценный DOCX для чтения источников и повторной генерации."""
+    document = Document()
+    document.add_paragraph(text)
+    stream = io.BytesIO()
+    document.save(stream)
+    return stream.getvalue()
+
+
 def prepare(http, filename="valid.docx", *, wait_analysis=True, content=None):
     program = post(http, "/api/v1/programs", {"name": "Искусственная проверка Backend4"}, 201)
     root = "/api/v1/programs/" + program["id"]
@@ -60,7 +69,20 @@ def prepare(http, filename="valid.docx", *, wait_analysis=True, content=None):
     return root, imported, job
 
 
-def choose(http, root, job, variant_index=1):
+def wait_for_graph(http, root, job, pending, *, expect_failure=False):
+    """Дождаться сборки именно той версии, для которой пользователь завершил выбор."""
+    build = wait(http, root + f"/reviews/{job['id']}/graph-build")
+    assert build["pending_version_id"] == pending["id"], build
+    if expect_failure:
+        assert build["status"] == "failed" and build["output_version_id"] is None, build
+        return pending
+    assert build["status"] == "completed" and build["output_version_id"], build
+    response = http.get(root + "/versions/" + build["output_version_id"])
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def choose(http, root, job, variant_index=1, *, expect_failure=False):
     details = http.get(root + "/versions/" + job["output_version_id"] + "/review").json()
     issue = details["issues"][0]
     body = {
@@ -75,7 +97,7 @@ def choose(http, root, job, variant_index=1):
         post(http, root + "/reviews/" + job["id"] + "/decisions", body, 201, key)["id"]
         == version["id"]
     )
-    return version, issue
+    return wait_for_graph(http, root, job, version, expect_failure=expect_failure), issue
 
 
 def run_check(http, root, job, version_id):
@@ -86,9 +108,7 @@ def run_check(http, root, job, version_id):
 
 def test_complete_review_preserves_original_sources_versions_and_confirmation():
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
-        original_docx = make_docx(
-            '<w:p><w:r><w:t>Тестовая дисциплина: 108 часов</w:t></w:r></w:p>'
-        )
+        original_docx = original_docx_bytes("Тестовая дисциплина: 108 часов")
         root, imported, job = prepare(
             http,
             "РПД/РПД_матанализ1.docx",
@@ -112,6 +132,7 @@ def test_complete_review_preserves_original_sources_versions_and_confirmation():
         }
         path = root + "/reviews/" + job["id"] + "/confirm"
         key = uuid4().hex
+        before = len(http.get(root + "/versions").json())
         confirmed = post(http, path, body, 201, key)
         assert version["snapshot"]["review"]["decisions"][0]["author"] == body["signature"]
         assert confirmed["snapshot"]["review"]["confirmation"]["author"] == body["signature"]
@@ -126,16 +147,6 @@ def test_complete_review_preserves_original_sources_versions_and_confirmation():
         assert original["snapshot"]["source_refs"] == []
         assert after_refs
         source = confirmed["snapshot"]["source_refs"][0]
-        artifact = http.get(
-            root
-            + "/documents/"
-            + source["document_id"]
-            + "/artifacts/"
-            + source["artifact_id"]
-            + "/download"
-        )
-        assert artifact.status_code == 200
-        assert artifact.text == "# Искусственный Markdown\n"
         import psycopg
 
         from app.config import get_settings
@@ -148,18 +159,28 @@ def test_complete_review_preserves_original_sources_versions_and_confirmation():
             user=settings.postgres_user,
             password=settings.postgres_password.get_secret_value(),
         ) as conn:
-            for signed in (version, confirmed):
+            # Подпись принадлежит решению до фоновой сборки и подтверждению.
+            for signed_id in (version["parent_version_id"], confirmed["id"]):
                 rows = conn.execute(
                     "SELECT actor_type,actor_id FROM change_log WHERE version_id=%s",
-                    (signed["id"],),
+                    (signed_id,),
                 ).fetchall()
                 assert rows
                 assert all(row == ("user", body["signature"]) for row in rows)
-            config, config_hash = conn.execute(
-                "SELECT parser_config,parser_config_hash FROM document_artifacts WHERE id=%s",
-                (source["artifact_id"],),
-            ).fetchone()
+            artifacts = conn.execute(
+                "SELECT id,parser_config,parser_config_hash FROM document_artifacts "
+                "WHERE producing_job_id=%s AND document_id=%s AND kind='markdown'",
+                (job["id"], source["document_id"]),
+            ).fetchall()
+            assert len(artifacts) == 1
+            artifact_id, config, config_hash = artifacts[0]
             assert config_hash == digest(config)
+        # Markdown хранится отдельно от исходного DOCX.
+        artifact = http.get(
+            root + f"/documents/{source['document_id']}/artifacts/{artifact_id}/download"
+        )
+        assert artifact.status_code == 200, artifact.text
+        assert artifact.text == "# Искусственный Markdown\n"
 
         generation = post(
             http,
@@ -172,7 +193,7 @@ def test_complete_review_preserves_original_sources_versions_and_confirmation():
         archive = http.get(root + "/generation/" + generation["id"] + "/download")
         assert archive.status_code == 200
         assert archive.headers["content-type"] == "application/zip"
-        assert len(http.get(root + "/versions").json()) == 4
+        assert len(http.get(root + "/versions").json()) == before + 1
         assert http.get(root + "/imports/" + imported["id"]).json()["status"] == "completed"
         restored = post(
             http,
@@ -189,7 +210,7 @@ def test_unresolved_graph_build_keeps_selected_decisions_and_reports_blocker():
         root, _, job = prepare(http, "РПД/unresolved.docx")
         assert job["status"] == "completed", job
 
-        version, _ = choose(http, root, job)
+        version, _ = choose(http, root, job, expect_failure=True)
 
         assert version["snapshot"]["entities"] == []
         assert version["snapshot"]["review"]["graph_ready"] is False
@@ -281,6 +302,7 @@ def test_stale_check_and_concurrent_choices_do_not_overwrite_history():
             )
         assert sorted(response.status_code for response in responses) == [201, 409]
         version = next(response.json() for response in responses if response.status_code == 201)
+        version = wait_for_graph(http, root, job, version)
         checked = run_check(http, root, job, version["id"])
         opposite = next(
             v
@@ -298,6 +320,7 @@ def test_stale_check_and_concurrent_choices_do_not_overwrite_history():
             },
             201,
         )
+        changed = wait_for_graph(http, root, job, changed)
         post(
             http,
             path + "/confirm",
@@ -456,6 +479,7 @@ def test_concurrent_confirmation_creates_exactly_one_new_version():
             "signature": "Тестовый пользователь",
         }
         path = root + "/reviews/" + job["id"] + "/confirm"
+        before = len(http.get(root + "/versions").json())
         with ThreadPoolExecutor(max_workers=2) as executor:
             responses = list(
                 executor.map(
@@ -464,7 +488,7 @@ def test_concurrent_confirmation_creates_exactly_one_new_version():
                 )
             )
         assert sorted(response.status_code for response in responses) == [201, 409]
-        assert len(http.get(root + "/versions").json()) == 4
+        assert len(http.get(root + "/versions").json()) == before + 1
 
 
 def test_analysis_cannot_overwrite_a_version_saved_while_ml_was_running():

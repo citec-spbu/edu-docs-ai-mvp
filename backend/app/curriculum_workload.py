@@ -114,10 +114,13 @@ def with_legacy_curriculum_workload(snapshot, program_id, entity_ids, read_docum
     })
 
 
-def _rpd_workload_rows(source):
+def rpd_workload_rows(source):
     from worker.parser.discipline import extract_workload, organization_variant_rows
 
-    document = Document(BytesIO(source["content"]))
+    try:
+        document = Document(BytesIO(source["content"]))
+    except BadZipFile:
+        return None
     name = source["original_name"]
     values, _ = extract_workload(document, name)
     profiles, _ = organization_variant_rows(document, name)
@@ -184,6 +187,16 @@ def _discipline_workload_rows(entity, ref, rows, profiles):
     return primary, semester
 
 
+def rpd_semester_hours(entity, ref, source_rows):
+    """Вернуть часы из однозначно сопоставленной строки семестра того же профиля."""
+    if source_rows is None or len(entity.attributes.get("semesters") or []) != 1:
+        return {}
+    pair = _discipline_workload_rows(entity, ref, *source_rows)
+    if not pair:
+        return {}
+    return {name: cell["hours"] for name, cell in pair[1].items()}
+
+
 def with_editable_workload(snapshot, program_id, entity_ids, read_document):
     snapshot = with_legacy_curriculum_workload(snapshot, program_id, entity_ids, read_document)
     prepared = {
@@ -211,10 +224,7 @@ def with_editable_workload(snapshot, program_id, entity_ids, read_document):
         ref = refs[link.source_ref_id]
         if ref.document_id not in parsed:
             source = read_document(program_id, ref.document_id)
-            try:
-                parsed[ref.document_id] = _rpd_workload_rows(source)
-            except BadZipFile:
-                parsed[ref.document_id] = None
+            parsed[ref.document_id] = rpd_workload_rows(source)
         source_rows = parsed[ref.document_id]
         if source_rows is None:
             continue

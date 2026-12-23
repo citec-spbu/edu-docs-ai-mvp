@@ -172,6 +172,47 @@ docker compose up --build -d
 необходимости, `VALIDATION_LLM_API_BASE`.
 [Настройка и обновление бэкенда](backend/README.md)
 
+## Автоматические тесты
+
+[GitHub Actions](.github/workflows/tests.yml) запускает четыре независимые проверки
+при каждом push, при открытии и обновлении pull request и вручную через Run workflow.
+Для локального запуска из корня проекта нужны Python 3.12 в виртуальном окружении
+и Node.js 24. В отдельном окне PowerShell выполните команды:
+
+```powershell
+python -m pip install -r backend/requirements.txt -r backend/requirements-validation-llm.txt -r backend/requirements-dev.txt
+$env:POSTGRES_PASSWORD = "test-only"
+$env:PYTHONPATH = "$PWD\backend"
+$env:PYTHONUTF8 = "1"
+python -m pytest --rootdir=. -c backend/pyproject.toml -q -m "not integration" backend/tests
+python -m pytest --rootdir=. -c backend/pyproject.toml -q -m "not integration" tests
+node --experimental-strip-types --test "frontend/tests/*.test.mjs"
+```
+
+В `backend/tests/` проверяется серверная логика, в `tests/` — парсер, нормализация
+графа и валидация документов. Тесты из `frontend/tests/` используют встроенный
+тестовый модуль Node.js. Для них не требуется установка пакетов npm.
+
+Отдельное задание CI запускает PostgreSQL 17 с отдельными базами для миграций
+и проверяет хранение графа, перенос данных и SQL-запросы.
+
+Два параллельных задания запускают тесты с меткой `integration` в отдельных
+проектах Docker Compose с PostgreSQL, Temporal, API, worker и фронтендом.
+Режим `local` использует встроенные парсер и валидатор. Режим `fixtures`
+использует тестовые HTTP-серверы парсера, анализатора и модели чата.
+В режиме `fixtures` worker также сверяет сводку замечаний с API и проверяет
+воспроизведение историй Temporal при превышении лимита вызовов инструментов.
+Реальная модель в CI не вызывается. Для повтора из корня проекта в Bash
+с Docker Compose v2 выполните команды ниже. Скрипт удаляет тестовые тома
+своего проекта при выходе.
+
+```bash
+docker build --target test -t education-backend:ci backend
+docker build -t education-frontend:ci frontend
+bash .github/integration.sh local
+bash .github/integration.sh fixtures
+```
+
 ## Формат входного пакета
 
 Разложите документы по папкам внутри ZIP, как в примере. Имена файлов условные.

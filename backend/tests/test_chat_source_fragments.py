@@ -12,7 +12,7 @@ import pytest
 from psycopg_pool import ConnectionPool
 from pydantic_ai import ModelRetry
 from test_generation_docx_patch import _paragraph, _table, make_docx
-from test_review_integration import choose, prepare
+from test_review_integration import choose, original_docx_bytes, prepare
 
 import worker.agent.read_adapter as read_adapter
 from app.config import get_settings
@@ -224,7 +224,7 @@ def test_markdown_line_locator_remains_supported(monkeypatch, tmp_path):
 )
 def test_reads_docx_source_after_import_and_review_from_postgres():
     original_text = "Исходная цитата из документа"
-    original = make_docx(_paragraph(original_text))
+    original = original_docx_bytes(original_text)
     settings = get_settings()
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
         root, _, review = prepare(
@@ -233,10 +233,11 @@ def test_reads_docx_source_after_import_and_review_from_postgres():
             content=original,
         )
         version, _ = choose(http, root, review)
+        # Читаем исходный DOCX по ссылке дисциплины, независимо от наличия Markdown.
+        snapshot = version["snapshot"]
+        discipline = next(item for item in snapshot["entities"] if item["kind"] == "discipline")
         source = next(
-            item
-            for item in version["snapshot"]["source_refs"]
-            if item["artifact_locator"] == "document"
+            item for item in snapshot["source_refs"] if item["id"] in discipline["source_ref_ids"]
         )
         pool = ConnectionPool(
             kwargs={

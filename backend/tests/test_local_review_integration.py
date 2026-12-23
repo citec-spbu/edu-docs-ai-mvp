@@ -4,14 +4,19 @@ import io
 import os
 import zipfile
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from docx import Document
-from test_review_integration import post, wait
+from fastapi.testclient import TestClient
+from test_review_integration import post, wait, wait_for_graph
 
+from app.generation_activities import GenerationActivities
+from app.generation_repository import GenerationRepository
 from app.local_parser import parse_local_document
+from app.main import app
+from worker.generation import read_matrix_xlsx
 from worker.validation.validator import load_rules
 
 pytestmark = [
@@ -23,7 +28,8 @@ pytestmark = [
 ORIGINALS = Path(__file__).resolve().parents[2] / "tests" / "originals"
 
 
-def test_real_documents_prepare_choice_check_confirm_and_docx():
+@pytest.mark.parametrize("retry_import", [False, True], ids=["http", "retry-before-build"])
+def test_real_documents_prepare_choice_check_confirm_and_docx(retry_import):
     original = (ORIGINALS / "РПД_матанализ1.docx").read_bytes()
     parsed = parse_local_document("РПД/source.docx", original, uuid4())
     formulation = parsed["competencies"][0]["formulation"]
@@ -96,6 +102,7 @@ def test_real_documents_prepare_choice_check_confirm_and_docx():
             },
             201,
         )
+        version = wait_for_graph(http, root, job, version)
         assert version["snapshot"]["review"]["graph_ready"] is True
         assert any(
             link["observed_value"].get("value") == alternative
@@ -138,12 +145,29 @@ def test_real_documents_prepare_choice_check_confirm_and_docx():
             },
             201,
         )
-        generated = post(http, root + "/generation", {"version_id": confirmed["id"]}, 202)
-        generated = wait(http, root + "/generation/" + generated["id"])
-        assert generated["status"] == "completed", generated
-        archive = http.get(root + "/generation/" + generated["id"] + "/download")
+        if retry_import:
+            # Разделяем заказ и сборку ZIP, чтобы повтор импорта гарантированно
+            # произошёл между ними, независимо от скорости фонового обработчика.
+            with TestClient(app):
+                pool = app.state.resources.postgres
+                job_id = GenerationRepository(pool).create(
+                    UUID(program["id"]), UUID(confirmed["id"]), None, uuid4().hex
+                )
+                path = root + "/imports/" + imported["id"]
+                retry = http.post(path + "/retry")
+                assert retry.status_code == 202, retry.text
+                assert wait(http, path)["attempt"] == 2
+                assert GenerationActivities(pool).build({"job_id": str(job_id)}) == "completed"
+        else:
+            generated = post(http, root + "/generation", {"version_id": confirmed["id"]}, 202)
+            job_id = generated["id"]
+            generated = wait(http, root + "/generation/" + job_id)
+            assert generated["status"] == "completed", generated
+        archive = http.get(root + f"/generation/{job_id}/download")
         assert archive.status_code == 200
         with zipfile.ZipFile(io.BytesIO(archive.content)) as files:
+            codes, rows = read_matrix_xlsx(files.read("Матрица компетенций.xlsx"))
+            assert codes and rows
             rendered = Document(io.BytesIO(files.read("изменённая.docx")))
             text = "\n".join(c.text for t in rendered.tables for r in t.rows for c in r.cells)
             assert selected in text and alternative not in text

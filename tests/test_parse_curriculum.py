@@ -113,8 +113,17 @@ class TestCurriculumParser(unittest.TestCase):
             [("УК-7", row, 3) for row in source_rows],
         )
 
-    def test_original_missing_codes_and_facultative_block_are_visible(self):
+    def test_missing_codes_are_reported_for_required_discipline(self):
+        document, table, _ = curriculum_document()
+        table.rows[-1].cells[2].text = ""
+        output = self.parse_document(document)
         self.assertTrue(any(
+            issue.category == "empty_cell" and "нет кодов компетенций" in issue.message
+            for issue in output.parse_issues
+        ))
+
+    def test_original_facultative_block_does_not_require_codes(self):
+        self.assertFalse(any(
             issue.category == "empty_cell" and "нет кодов компетенций" in issue.message
             for issue in self.output.parse_issues
         ))
@@ -127,7 +136,7 @@ class TestCurriculumParser(unittest.TestCase):
         output = self.output
         self.assertEqual(output.meta.doc_type, "CURRICULUM")
         self.assertEqual(output.meta.schema_version, 2)
-        self.assertEqual(output.meta.parser_config, "curriculum_docx_v4")
+        self.assertEqual(output.meta.parser_config, "curriculum_docx_v6")
         self.assertEqual(output.meta.file_hash, sha256(self.original_path.read_bytes()).hexdigest())
         self.assertEqual(CurriculumOutput.model_validate_json(output.model_dump_json()), output)
         names = {item.discipline_name for item in output.curriculum_items}

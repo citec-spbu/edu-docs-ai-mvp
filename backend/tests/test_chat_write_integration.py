@@ -10,8 +10,7 @@ import httpx
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
-from test_generation_docx_patch import make_docx
-from test_review_integration import choose, post, prepare, wait
+from test_review_integration import choose, original_docx_bytes, post, prepare, wait
 
 from app.config import get_settings
 
@@ -111,7 +110,7 @@ def saved_multi_field_proposal(program, session, changes):
 @pytest.mark.parametrize("final", [180, 108])
 def test_two_accepted_chat_proposals_check_confirm_and_docx(final):
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
-        original = make_docx("<w:p><w:r><w:t>Тестовая дисциплина: 108 часов</w:t></w:r></w:p>")
+        original = original_docx_bytes("Тестовая дисциплина: 108 часов")
         root, _, review = prepare(http, "РПД/РПД_матанализ1.docx", content=original)
         version, issue = choose(http, root, review)
         session = post(http, root + "/chat/sessions", {"version_id": version["id"]}, 201)
@@ -175,9 +174,7 @@ def test_two_accepted_chat_proposals_check_confirm_and_docx(final):
 
 def test_sequential_chat_changes_to_different_fields_are_both_generated():
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
-        original = make_docx(
-            "<w:p><w:r><w:t>Тестовая дисциплина: 108 часов, 3 ЗЕТ</w:t></w:r></w:p>"
-        )
+        original = original_docx_bytes("Тестовая дисциплина: 108 часов, 3 ЗЕТ")
         root, _, review = prepare(http, "РПД/РПД_матанализ1.docx", content=original)
         version, _ = choose(http, root, review)
         session = post(http, root + "/chat/sessions", {"version_id": version["id"]}, 201)
@@ -243,7 +240,7 @@ def test_sequential_chat_changes_to_different_fields_are_both_generated():
 
 def test_each_change_in_one_chat_proposal_gets_its_own_check():
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
-        original = make_docx("<w:p><w:r><w:t>Тестовая дисциплина: 108 часов</w:t></w:r></w:p>")
+        original = original_docx_bytes("Тестовая дисциплина: 108 часов")
         root, _, review = prepare(http, "РПД/РПД_матанализ1.docx", content=original)
         version, _ = choose(http, root, review)
         session = post(http, root + "/chat/sessions", {"version_id": version["id"]}, 201)
@@ -324,7 +321,7 @@ def test_each_change_in_one_chat_proposal_gets_its_own_check():
 
 def test_invalid_second_chat_change_rolls_back_versions_jobs_and_session():
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
-        original = make_docx("<w:p><w:r><w:t>Тестовая дисциплина: 108 часов</w:t></w:r></w:p>")
+        original = original_docx_bytes("Тестовая дисциплина: 108 часов")
         root, _, review = prepare(http, "РПД/РПД_матанализ1.docx", content=original)
         version, _ = choose(http, root, review)
         session = post(http, root + "/chat/sessions", {"version_id": version["id"]}, 201)
@@ -405,7 +402,7 @@ def test_invalid_second_chat_change_rolls_back_versions_jobs_and_session():
 
 def test_chat_accept_rejects_stale_version_value_and_unresolved_question():
     with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
-        original = make_docx("<w:p><w:r><w:t>Тестовая дисциплина: 108 часов</w:t></w:r></w:p>")
+        original = original_docx_bytes("Тестовая дисциплина: 108 часов")
         root, _, review = prepare(http, "РПД/РПД_матанализ1.docx", content=original)
         base_version, _ = choose(http, root, review)
         program_id = root.rsplit("/", 1)[-1]

@@ -7,12 +7,14 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from backend.contracts.document_v2.models import parse_document
 from document_cases import payload
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from test_import_processing import archive, wait
 
 from app.domain import SnapshotV2
+from app.import_repository import ImportRepository
 from app.main import app
 from app.parser_adapter import to_snapshot
 from app.repository import Repository
@@ -51,10 +53,17 @@ def test_v2_document_reaches_import_result_and_relational_history(kind):
         assert parsed["meta"]["file_hash"] == sha256(original).hexdigest()
         assert parsed["meta"]["program_id"] == "26/5003/1"
         assert http.get(root + f"/documents/{document_id}/download").content == original
-        snapshot, _ = to_snapshot(program["id"], [{"document_id": document_id, "output": parsed}])
-        snapshot = SnapshotV2.model_validate(snapshot)
     with TestClient(app):
         repo = Repository(app.state.resources.postgres)
+        # HTTP добавляет значения по умолчанию. В истории должен остаться
+        # исходный JSON именно этого задания импорта.
+        saved = ImportRepository(repo.pool).job(UUID(job["id"]), include_output=True)
+        source = next(f for f in saved["files"] if str(f["document_id"]) == document_id)
+        assert parse_document(source["output"]).model_dump(mode="json") == parsed
+        snapshot, _ = to_snapshot(
+            program["id"], [{"document_id": document_id, "output": source["output"]}]
+        )
+        snapshot = SnapshotV2.model_validate(snapshot)
         version_id = uuid4()
         snapshot = copy_sources(snapshot, version_id)
         with repo.pool.connection() as connection, connection.cursor(row_factory=dict_row) as cur:
@@ -64,7 +73,7 @@ def test_v2_document_reaches_import_result_and_relational_history(kind):
         restored = repo.save(UUID(program["id"]), version_id, uuid4().hex, restore_id=version_id)
         for vid in (version_id, restored["id"]):
             stored = repo.version(UUID(program["id"]), vid)["snapshot"]
-            assert stored["metadata"]["parsed_documents"][document_id] == parsed
+            assert stored["metadata"]["parsed_documents"][document_id] == source["output"]
             with repo.pool.connection() as connection:
                 assert connection.execute(
                     "SELECT count(*) FROM graph_entities g JOIN program_versions v ON "

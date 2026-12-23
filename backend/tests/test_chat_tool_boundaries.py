@@ -13,7 +13,7 @@ from test_chat_http_contract import client_for
 
 import app.chat_api as api
 from app.config import Settings
-from app.domain import Entity, RelationV2, SnapshotV2, SourceLink, SourceRefV2
+from app.domain import Entity, RelationV2, SnapshotV2
 from app.errors import DomainError
 from worker.agent.read_adapter import PostgresChatReadPort, limit_tool_payload
 from worker.agent.read_port import ChatReadPort
@@ -98,9 +98,8 @@ def test_large_metadata_cannot_leave_tool_boundary(tool):
             return self
 
         def fetchone(self):
-            # Сначала метод читает версию (review/confirmation), затем последнюю
-            # проверку; обе могут вернуть пустоту.
-            if "FROM program_versions" in self.query:
+            # Версия есть, но ни у неё, ни у предков нет завершённой проверки.
+            if self.query.lstrip().startswith("SELECT review FROM program_versions"):
                 return ({},)
             return None
 
@@ -157,7 +156,8 @@ def test_discipline_hours_kinds_are_offered_as_editable_fields():
     result = asyncio.run(
         port.read_entity(program_id=uuid4(), version_id=uuid4(), entity_id=identity)
     )
-    assert [(field.label, field.hours, field.source_ref_id) for field in result.editable_workload] == [
+    fields = [(field.label, field.hours, field.source_ref_id) for field in result.editable_workload]
+    assert fields == [
         ("лекции", 24, lecture_ref),
         ("практические занятия", 120, practice_ref),
     ]
