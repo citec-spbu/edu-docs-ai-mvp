@@ -1,6 +1,6 @@
 """Проверка реальных чтений и устойчивости Temporal в отдельной очереди.
 
-База открывается только на чтение; тестовые chat activities не пишут историю продукта.
+В CI программа создаётся через API. Сводка читается через соединение только для чтения.
 """
 
 import asyncio
@@ -33,8 +33,7 @@ def runtime_pool():
     )
 
 
-def target(pool):
-    program_id = UUID(os.environ["CHAT_FINDINGS_PROGRAM"])
+def target(pool, program_id):
     with pool.connection() as conn:
         version = conn.execute(
             "SELECT current_version_id FROM programs WHERE id=%s", (program_id,)
@@ -42,14 +41,29 @@ def target(pool):
     return program_id, version
 
 
-def test_real_summary_matches_current_review_api():
+@pytest.fixture(scope="module")
+def findings_program():
+    if os.getenv("REVIEW_FIXTURE_TESTS") != "1":
+        return UUID(os.environ["CHAT_FINDINGS_PROGRAM"])
+
+    import httpx
+    from test_review_integration import prepare
+
+    with httpx.Client(base_url="http://frontend", timeout=30, trust_env=False) as http:
+        root, _, job = prepare(http, "РПД/РПД_матанализ1.docx")
+        assert job["status"] == "completed", job
+        return UUID(root.rsplit("/", 1)[1])
+
+
+@pytest.mark.integration
+def test_real_summary_matches_current_review_api(findings_program):
     import httpx
 
     from app.chat_findings import build_findings_page
     from app.chat_findings_store import read_findings_page
 
     with runtime_pool() as pool:
-        program, version = target(pool)
+        program, version = target(pool, findings_program)
         actual = read_findings_page(pool, program, version, status="attention", limit=20)
         response = httpx.get(
             f"http://api:8000/api/v1/programs/{program}/versions/{version}/review",
@@ -80,12 +94,13 @@ def test_real_summary_matches_current_review_api():
         )
 
 
-def test_temporal_limit_keeps_summary_and_replays(monkeypatch):
+@pytest.mark.integration
+def test_temporal_limit_keeps_summary_and_replays(monkeypatch, findings_program):
     from pydantic_ai.durable_exec.temporal import PydanticAIPlugin
     from pydantic_ai.messages import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
     from temporalio import activity
-    from temporalio.client import Client
+    from temporalio.client import Client, WorkflowFailureError
     from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
     import app.chat_workflow as module
@@ -130,24 +145,24 @@ def test_temporal_limit_keeps_summary_and_replays(monkeypatch):
         )
         with runtime_pool() as pool:
             monkeypatch.setattr(read_port, "_worker_read_port", PostgresChatReadPort(pool))
-            program, version = target(pool)
+            program, version = target(pool, findings_program)
             queue = "findings-test-" + uuid4().hex
             async with Worker(
                 client,
                 task_queue=queue,
                 workflows=[module.ChatWorkflow],
                 activities=[mark_running, mark_failed, save_result],
+                workflow_failure_exception_types=[module.UsageLimitExceeded],
                 workflow_runner=UnsandboxedWorkflowRunner(),
             ):
+                payload = {
+                    "turn": str(uuid4()),
+                    "program_id": str(program),
+                    "version_id": str(version),
+                    "text": "Покажи проблемы",
+                }
                 handle = await client.start_workflow(
-                    module.ChatWorkflow.run,
-                    {
-                        "turn": str(uuid4()),
-                        "program_id": str(program),
-                        "version_id": str(version),
-                        "text": "Покажи проблемы",
-                    },
-                    id=queue,
+                    module.ChatWorkflow.run, payload, id=queue,
                     task_queue=queue,
                 )
                 result = await asyncio.wait_for(handle.result(), 120)
@@ -155,15 +170,27 @@ def test_temporal_limit_keeps_summary_and_replays(monkeypatch):
                 assert "не завершён" in result["message"]
                 assert saved[0]["result"] == result
                 history = await handle.fetch_history()
+                if os.getenv("REVIEW_FIXTURE_TESTS") == "1":
+                    # В чистом Temporal создаём историю до появления обработки лимитов.
+                    with monkeypatch.context() as legacy:
+                        legacy.setattr(module.workflow, "patched", lambda name: False)
+                        previous = await client.start_workflow(
+                            module.ChatWorkflow.run, payload, id=queue + "-old", task_queue=queue
+                        )
+                        with pytest.raises(WorkflowFailureError) as failure:
+                            await asyncio.wait_for(previous.result(), 30)
+                        assert failure.value.cause.type == "UsageLimitExceeded"
+                        old = await previous.fetch_history()
+                else:
+                    old = await client.get_workflow_handle(
+                        "chat-551586c4-2518-42fb-b76a-7e4148bbcd4e"
+                    ).fetch_history()
             await Replayer(
                 workflows=[module.ChatWorkflow],
                 plugins=[PydanticAIPlugin()],
                 workflow_runner=UnsandboxedWorkflowRunner(),
             ).replay_workflow(history)
             # Старый сбой также должен воспроизводиться без новой ветки fallback.
-            old = await client.get_workflow_handle(
-                "chat-551586c4-2518-42fb-b76a-7e4148bbcd4e"
-            ).fetch_history()
             await Replayer(
                 workflows=[module.ChatWorkflow],
                 plugins=[PydanticAIPlugin()],
@@ -178,7 +205,7 @@ def test_temporal_limit_keeps_summary_and_replays(monkeypatch):
 
 @pytest.mark.skipif(os.getenv("CHAT_FINDINGS_LIVE") != "1", reason="Нужна настроенная модель")
 @pytest.mark.parametrize("prompt", ["Покажи проблемы", "Какие замечания ещё требуют внимания?"])
-def test_live_overview_uses_summary_without_document_walk(monkeypatch, prompt):
+def test_live_overview_uses_summary_without_document_walk(monkeypatch, prompt, findings_program):
     from pydantic_ai import UsageLimits
     from test_agent_live import _live_model
 
@@ -188,7 +215,7 @@ def test_live_overview_uses_summary_without_document_walk(monkeypatch, prompt):
     from worker.agent.read_adapter import PostgresChatReadPort
 
     with runtime_pool() as pool:
-        program, version = target(pool)
+        program, version = target(pool, findings_program)
         port = PostgresChatReadPort(pool)
         calls = []
         for name in (

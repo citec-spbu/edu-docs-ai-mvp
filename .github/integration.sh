@@ -14,7 +14,7 @@ services=(frontend worker)
 case "${1:-}" in
   local)
     flags=(-e RUN_INTEGRATION=1 -e GENERATION_REAL_DOC_TESTS=1 -e LOCAL_REVIEW_TESTS=1)
-    selection=(tests "${fixtures[@]/#/--ignore=}")
+    selection=(tests "${fixtures[@]/#/--ignore=}" --ignore=tests/test_chat_findings_runtime.py)
     ;;
   fixtures)
     export PARSER_URL=http://parser-fixture:8090/parse ANALYSIS_URL=http://review-fixture:8091
@@ -35,4 +35,9 @@ cleanup() {
 }
 trap cleanup EXIT
 "${compose[@]}" up --no-build --wait --wait-timeout 240 "${services[@]}"
+if [[ $1 == fixtures ]]; then
+  # Конфигурация модели доступна только в worker. Тест использует локальную функцию.
+  "${compose[@]}" exec -T -e REVIEW_FIXTURE_TESTS=1 -e CHAT_FINDINGS_RUNTIME=1 \
+    worker python -m pytest -q -rs -m integration tests/test_chat_findings_runtime.py
+fi
 "${compose[@]}" exec -T "${flags[@]}" api python -m pytest -q -rs -m integration "${selection[@]}"
